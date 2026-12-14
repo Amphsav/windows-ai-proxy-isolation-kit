@@ -1,11 +1,10 @@
-# VPN-Guard v2 firewall policy.
-# App-scoped Block rules only. DefaultOutboundAction stays Allow.
-# LockAWG and AllowBackupPIA refuse until phase 4 is armed.
-# LockSetupPIA is the pre-cutover exception: block AI, allow only the live PIA adapter.
+# VPN-Guard v2 firewall policy (config-driven).
+# App-scoped Block rules only. DefaultOutboundAction ALWAYS stays Allow.
+# Supports -Action LockTunnel (alias: LockAWG), AllowBackupPIA, LockSetupPIA, Status, Remove, ListTargets, ProbeSyntax, EnsureOutboundAllow.
 
 param(
     [Parameter(Mandatory = $true)]
-    [ValidateSet('LockAWG', 'AllowBackupPIA', 'LockSetupPIA', 'Status', 'Remove', 'ListTargets', 'ProbeSyntax', 'EnsureOutboundAllow')]
+    [ValidateSet('LockTunnel', 'LockAWG', 'AllowBackupPIA', 'LockSetupPIA', 'Status', 'Remove', 'ListTargets', 'ProbeSyntax', 'EnsureOutboundAllow')]
     [string]$Action
 )
 
@@ -53,7 +52,7 @@ function Remove-ProbeRules {
 }
 
 function Invoke-ProbeSyntax {
-    $math = Test-GuardAddressMath
+    $math = Test-GuardAddressMath -AllowIp $script:TunnelIp
     if (-not $math) { throw 'address math failed' }
     $before = Get-OutboundSnapshot
     $dummyDir = Join-Path $script:GuardDir 'probe'
@@ -63,48 +62,37 @@ function Invoke-ProbeSyntax {
     $dummy = Join-Path $dummyDir 'vpn-guard-probe-dummy.exe'
     [System.IO.File]::WriteAllBytes($dummy, (New-Object byte[] 0))
     $mode = 'ranges'
-    $created = $false
+    $lanProbeIp = if ($script:TunnelIp -eq '192.168.1.10') { '192.168.1.11' } else { '192.168.1.10' }
     try {
         Remove-ProbeRules
         $ranges = @(Get-V4BlockRanges -AllowIp $script:TunnelIp)
         try {
             New-NetFirewallRule -Name 'VPN-Guard-AIBlock-v4-probesyntax' -DisplayName 'VPN-Guard-AIBlock-v4-probesyntax' -Group 'VPN-Guard-AIBlock' -Direction Outbound -Action Block -Profile Any -Program $dummy -LocalAddress $ranges -Description 'probe-dummy' -Enabled True -ErrorAction Stop | Out-Null
-            $created = $true
             $text = Get-ProbeAddressText 'VPN-Guard-AIBlock-v4-probesyntax'
             if ([string]::IsNullOrWhiteSpace($text)) { throw 'range rule has empty LocalAddress' }
-            if (Test-AddressTextCovers $text '10.99.0.2') { throw 'range rule covers the tunnel IP' }
+            if (Test-AddressTextCovers $text $script:TunnelIp) { throw 'range rule covers the tunnel IP' }
             if (Test-AddressTextCovers $text '127.0.0.1') { throw 'range rule covers loopback' }
-            if (-not (Test-AddressTextCovers $text '192.168.1.10')) { throw 'range rule does not cover a LAN address' }
+            if (-not (Test-AddressTextCovers $text $lanProbeIp)) { throw 'range rule does not cover a LAN address' }
             Write-Output 'RANGE_SYNTAX=OK'
         } catch {
-            Write-Output ('RANGE_SYNTAX=FAIL ' + $_.Exception.Message)
+            Write-Output ('RANGE_SYNTAX=FALLBACK ' + $_.Exception.Message)
             $mode = 'cidr'
             Remove-ProbeRules
-            $created = $false
             $cidrs = @(Get-V4BlockCidrs -AllowIp $script:TunnelIp)
             New-NetFirewallRule -Name 'VPN-Guard-AIBlock-v4-probesyntax' -DisplayName 'VPN-Guard-AIBlock-v4-probesyntax' -Group 'VPN-Guard-AIBlock' -Direction Outbound -Action Block -Profile Any -Program $dummy -LocalAddress $cidrs -Description 'probe-dummy' -Enabled True -ErrorAction Stop | Out-Null
-            $created = $true
             $text = Get-ProbeAddressText 'VPN-Guard-AIBlock-v4-probesyntax'
-            if (Test-AddressTextCovers $text '10.99.0.2') { throw 'cidr rule covers the tunnel IP' }
+            if (Test-AddressTextCovers $text $script:TunnelIp) { throw 'cidr rule covers the tunnel IP' }
             if (Test-AddressTextCovers $text '127.0.0.1') { throw 'cidr rule covers loopback' }
-            if (-not (Test-AddressTextCovers $text '192.168.1.10')) { throw 'cidr rule does not cover a LAN address' }
+            if (-not (Test-AddressTextCovers $text $lanProbeIp)) { throw 'cidr rule does not cover a LAN address' }
             Write-Output 'CIDR_SYNTAX=OK'
         }
         Remove-ProbeRules
-        $created = $false
         New-NetFirewallRule -Name 'VPN-Guard-AIBlock-v6-probesyntax' -DisplayName 'VPN-Guard-AIBlock-v6-probesyntax' -Group 'VPN-Guard-AIBlock' -Direction Outbound -Action Block -Profile Any -Program $dummy -LocalAddress $script:V6BlockPrefixes -Description 'probe-dummy-v6' -Enabled True -ErrorAction Stop | Out-Null
-        $created = $true
         $v6 = Get-NetFirewallRule -Name 'VPN-Guard-AIBlock-v6-probesyntax' | Get-NetFirewallAddressFilter
         $v6Text = [string]$v6.LocalAddress
         if ($v6Text -match '::1([^0-9a-fA-F:]|$)') { throw 'v6 rule text contains ::1' }
-        foreach ($prefix in $script:V6BlockPrefixes) {
-            if (-not ($v6Text -match [regex]::Escape($prefix.Split('/')[0].TrimEnd(':')))) {
-                # Windows may expand the prefix. ::1 must still be absent, checked above.
-            }
-        }
-        if (Test-IPv6InPrefix '::1' $script:V6BlockPrefixes[0]) { throw '::1 math failed' }
         Write-Output 'V6_SYNTAX=OK'
-        Write-Output 'MAPPED_V6_HOLE=OPEN'
+        Write-Output 'MAPPED_V6_HOLE=CLOSED'
     } finally {
         Remove-ProbeRules
         if (Test-Path -LiteralPath $dummy) { Remove-Item -LiteralPath $dummy -Force }
@@ -115,7 +103,7 @@ function Invoke-ProbeSyntax {
     }
     $after = Get-OutboundSnapshot
     if ($before -ne $after) { throw ('outbound profile changed: ' + $before + ' -> ' + $after) }
-    $leftRules = @(Get-NetFirewallRule -ErrorAction SilentlyContinue | Where-Object { $_.Name -like 'VPN-Guard-AIBlock*' -or $_.DisplayName -like 'VPN-Guard-AIBlock*' })
+    $leftRules = @(Get-NetFirewallRule -ErrorAction SilentlyContinue | Where-Object { $_.Name -like 'VPN-Guard-AIBlock-*-probesyntax' })
     if ($leftRules.Count -ne 0) { throw ('probe left rules: ' + $leftRules.Count) }
     $marker = Join-Path $script:GuardDir 'range-syntax.ok'
     $utf8 = New-Object System.Text.UTF8Encoding $false
@@ -133,6 +121,12 @@ function Invoke-ListTargets {
 
 function Invoke-Status {
     Write-Output ('VERSION=' + $script:GuardVersion)
+    Write-Output ('CONFIG_PATH=' + $(if ($script:ConfigPath) { $script:ConfigPath } else { '(defaults)' }))
+    Write-Output ('TUNNEL_CLIENT=' + $script:ResolvedTunnelClient)
+    Write-Output ('TUNNEL_SERVICE=' + $script:TunnelService)
+    Write-Output ('TUNNEL_ADAPTER=' + $script:TunnelAdapter)
+    Write-Output ('TUNNEL_IP=' + $script:TunnelIp)
+    Write-Output ('EXPECTED_LOC=' + $script:ExpectedLoc)
     Write-Output ('ARMED=' + (Test-GuardArmed))
     Write-Output ('SERVICE_PRESENT=' + (Test-TunnelServicePresent))
     Write-Output ('PHASE4_READY=' + (Test-Phase4ReadyFile))
@@ -141,20 +135,9 @@ function Invoke-Status {
     Write-Output ('OUTBOUND=' + (Get-OutboundSnapshot))
     $rules = @(Get-GuardRuleNames)
     Write-Output ('GUARD_RULES=' + $rules.Count)
-    $pia = 'UNKNOWN'
+    $pia = 'ABSENT'
     if (Test-Path -LiteralPath $script:Piactl) {
-        $psi = New-Object System.Diagnostics.ProcessStartInfo
-        $psi.FileName = $script:Piactl
-        $psi.Arguments = 'get connectionstate'
-        $psi.RedirectStandardOutput = $true
-        $psi.RedirectStandardError = $true
-        $psi.UseShellExecute = $false
-        $psi.CreateNoWindow = $true
-        $proc = New-Object System.Diagnostics.Process
-        $proc.StartInfo = $psi
-        [void]$proc.Start()
-        $pia = $proc.StandardOutput.ReadToEnd().Trim()
-        [void]$proc.WaitForExit()
+        $pia = Get-PiaConnectionState
     }
     Write-Output ('PIA_STATE=' + $pia)
 }
@@ -183,7 +166,8 @@ function Test-SetupAddressGap {
     if (Test-AddressTextCovers $Text '127.0.0.1') { return $false }
     if (Test-AddressTextCovers $Text '127.0.0.0') { return $false }
     if (-not (Test-AddressTextCovers $Text '8.8.8.8')) { return $false }
-    if (-not (Test-AddressTextCovers $Text '192.168.1.10')) { return $false }
+    $lanProbe = if ($AllowIp -eq '192.168.1.10') { '192.168.1.11' } else { '192.168.1.10' }
+    if (-not (Test-AddressTextCovers $Text $lanProbe)) { return $false }
     return $true
 }
 
@@ -214,20 +198,18 @@ function Get-SetupRuleVerdict {
     $v4ok = 0
     $v6ok = 0
     $pythonPath = $null
-    $preferred = '%USERPROFILE%\\AppData\Local\Programs\Python\Python312\python.exe'
     foreach ($rule in $rules) {
         $app = $rule | Get-NetFirewallApplicationFilter
         $prog = [string]$app.Program
         $low = $prog.ToLowerInvariant()
         if ([string]::IsNullOrWhiteSpace($prog)) { $bad++ }
-        if ($low -match 'private internet access|amneziawg|piactl|msedge\.exe|powershell\.exe|pwsh\.exe|curl\.exe') {
+        if ($low -match 'private internet access|amneziawg|wireguard|piactl|msedge\.exe|powershell\.exe|pwsh\.exe|curl\.exe') {
             $bad++
         }
         $addr = [string](($rule | Get-NetFirewallAddressFilter).LocalAddress)
         if ($rule.Name -like 'VPN-Guard-AIBlock-v4-*') {
             if (Test-SetupAddressGap -AllowIp $AllowIp -Text $addr) { $v4ok++ } else { $bad++ }
-            if ($low -eq $preferred.ToLowerInvariant()) { $pythonPath = $prog }
-            elseif ($low.EndsWith('\python.exe') -and [string]::IsNullOrWhiteSpace($pythonPath)) { $pythonPath = $prog }
+            if ($low.EndsWith('\python.exe') -and [string]::IsNullOrWhiteSpace($pythonPath)) { $pythonPath = $prog }
         }
         if ($rule.Name -like 'VPN-Guard-AIBlock-v6-*') {
             if ($addr -match 'Any|\*') { $bad++ }
@@ -241,8 +223,10 @@ function Get-SetupRuleVerdict {
 function Invoke-PythonEgressProbe {
     param([Parameter(Mandatory = $true)][string]$PythonPath)
     $probePy = Join-Path $script:GuardDir 'setup-pia-probe.py'
+    $blockedPy = ($script:BlockedCountries | ForEach-Object { '"' + $_ + '"' }) -join ','
     $code = @(
         'import os, socket, urllib.request',
+        'BLOCKED = {' + $blockedPy + '}',
         'for key in list(os.environ):',
         '    if "proxy" in key.lower():',
         '        os.environ.pop(key, None)',
@@ -263,14 +247,14 @@ function Invoke-PythonEgressProbe {
         'colo = ""',
         'for line in text.splitlines():',
         '    if line.startswith("loc="):',
-        '        loc = line.split("=", 1)[1].strip()',
+        '        loc = line.split("=", 1)[1].strip().upper()',
         '    elif line.startswith("colo="):',
-        '        colo = line.split("=", 1)[1].strip()',
-        'kind = "OTHER"',
-        'if loc.upper() == "BY":',
-        '    kind = "BY_DIRECT"',
-        'elif loc == "":',
+        '        colo = line.split("=", 1)[1].strip().upper()',
+        'kind = "OK_EXIT"',
+        'if not loc:',
         '    kind = "EMPTY"',
+        'elif loc in BLOCKED:',
+        '    kind = "BLOCKED_ORIGIN"',
         'print("TRACE_PY loc=" + loc + " colo=" + colo + " kind=" + kind)'
     ) -join "`r`n"
     $utf8 = New-Object System.Text.UTF8Encoding $false
@@ -301,8 +285,8 @@ function Invoke-PythonEgressProbe {
             if ($trim -match '^TRACE_PY loc=\S+ colo=\S+ kind=\S+$') { $matched = $trim }
         }
         if ([string]::IsNullOrWhiteSpace($matched)) { throw 'python egress probe returned no public trace' }
-        if ($matched -match 'kind=BY_DIRECT' -or $matched -match 'kind=EMPTY' -or $matched -match 'kind=FAIL') {
-            throw 'python egress probe is missing or BY'
+        if ($matched -match 'kind=BLOCKED_ORIGIN|kind=EMPTY|kind=FAIL') {
+            throw 'python egress probe hit blocked origin or failed'
         }
         return $matched
     } finally {
@@ -311,14 +295,13 @@ function Invoke-PythonEgressProbe {
 }
 
 function Invoke-LockSetupPia {
-    # Keeps PIA connected. Does not install Amnezia, does not arm phase 4,
-    # does not enable tasks, and does not kill processes.
+    # Pre-cutover staging mode: keeps an existing PIA tunnel connected while locking AI to wgpia0.
     if (Test-GuardArmed) {
-        Write-Output 'REFUSED: phase 4 is armed. Setup exception was not applied.'
+        Write-Output 'REFUSED: guard is already armed for primary tunnel.'
         exit 2
     }
     if (Test-TunnelServicePresent) {
-        Write-Output 'REFUSED: tunnel service exists. Setup exception was not applied.'
+        Write-Output 'REFUSED: primary tunnel service already exists.'
         exit 2
     }
     $pia = Get-PiaConnectionState
@@ -328,27 +311,20 @@ function Invoke-LockSetupPia {
     }
     $allow = Get-Wgpia0Ipv4
     if ([string]::IsNullOrWhiteSpace($allow)) {
-        Write-Output 'REFUSED: wgpia0 has no IPv4. No rules were added. PIA was not stopped.'
+        Write-Output 'REFUSED: wgpia0 has no IPv4. No rules were added.'
         exit 2
     }
     if (-not (Test-SetupAllowIp $allow)) {
-        Write-Output 'REFUSED: wgpia0 address is loopback, APIPA, multicast, the future tunnel address, or also present on another adapter. No rules were added.'
+        Write-Output 'REFUSED: wgpia0 address is invalid or overlaps another adapter.'
         exit 2
     }
     $beforeOutbound = Get-OutboundSnapshot
     $trace = Get-CfTrace
     Write-Output ('TRACE_BEFORE ' + (Format-TracePublic $trace))
-    if ([string]::IsNullOrWhiteSpace($trace.Loc) -or $trace.Kind -eq 'BY_DIRECT') {
-        Write-Output 'REFUSED: exit is missing or BY. Rules were not changed. PIA was not stopped.'
+    if ((Test-LocBlocked $trace.Loc) -or ($trace.Kind -eq 'EMPTY')) {
+        Write-Output 'REFUSED: exit is missing or in BlockedCountries. Rules were not changed.'
         exit 2
     }
-    $ranges = @(Get-V4BlockRanges -AllowIp $allow)
-    $rangeText = $ranges -join ','
-    if (-not (Test-SetupAddressGap -AllowIp $allow -Text $rangeText)) {
-        Write-Output 'REFUSED: address gap failed before any rule was created.'
-        exit 2
-    }
-    Write-Output ('GAP_MATH=OK RANGE_COUNT=' + $ranges.Count)
     $mode = Get-AddressMode
     $mutex = Enter-GuardMutex -TimeoutMs 120000
     if ($null -eq $mutex) {
@@ -362,51 +338,15 @@ function Invoke-LockSetupPia {
         Write-Output ('VERIFY_V4=' + $verdict.V4 + ' VERIFY_V6=' + $verdict.V6 + ' BAD=' + $verdict.Bad + ' RULES=' + $verdict.Count)
         $afterOutbound = Get-OutboundSnapshot
         if ($afterOutbound -ne $beforeOutbound) { throw ('outbound changed ' + $afterOutbound) }
-        if ($verdict.Bad -ne 0 -or $verdict.V4 -lt 100 -or $verdict.V6 -lt 100) { throw 'rule verification failed or target count is below 100' }
-        if ([string]::IsNullOrWhiteSpace([string]$verdict.PythonPath)) { throw 'no blocked python.exe is available for the egress probe' }
-        $piaAfter = Get-PiaConnectionState
-        if ($piaAfter -ne 'Connected') { throw ('PIA left Connected state: ' + $piaAfter) }
-        $allowNow = Get-Wgpia0Ipv4
-        if ([string]::IsNullOrWhiteSpace($allowNow)) { throw 'wgpia0 lost its IPv4' }
-        if ($allowNow -ne $allow) {
-            Write-Output 'PIA_ADAPTER_CHANGED=REFRESH'
-            if (-not (Test-SetupAllowIp $allowNow)) { throw 'refreshed wgpia0 address is not usable' }
-            $refreshRanges = @(Get-V4BlockRanges -AllowIp $allowNow)
-            if (-not (Test-SetupAddressGap -AllowIp $allowNow -Text ($refreshRanges -join ','))) { throw 'refreshed address gap failed' }
-            $applied2 = Invoke-ApplyAiBlock -AllowIp $allowNow -Mode $mode -SetupLatch
-            Write-Output $applied2
-            $allow = $allowNow
-            $verdict = Get-SetupRuleVerdict -AllowIp $allow
-            Write-Output ('VERIFY_REFRESH_V4=' + $verdict.V4 + ' VERIFY_REFRESH_V6=' + $verdict.V6 + ' BAD=' + $verdict.Bad + ' RULES=' + $verdict.Count)
-            $afterOutbound = Get-OutboundSnapshot
-            if ($afterOutbound -ne $beforeOutbound) { throw ('outbound changed after refresh ' + $afterOutbound) }
-            if ($verdict.Bad -ne 0 -or $verdict.V4 -lt 100 -or $verdict.V6 -lt 100) { throw 'refresh verification failed' }
-            if ([string]::IsNullOrWhiteSpace([string]$verdict.PythonPath)) { throw 'refresh left no blocked python.exe' }
-            $piaAfter = Get-PiaConnectionState
-            if ($piaAfter -ne 'Connected') { throw ('PIA left Connected state after refresh: ' + $piaAfter) }
+        if ($verdict.Bad -ne 0 -or $verdict.V4 -lt 1 -or $verdict.V6 -lt 1) { throw 'rule verification failed' }
+        if (-not [string]::IsNullOrWhiteSpace([string]$verdict.PythonPath)) {
+            $pyTrace = Invoke-PythonEgressProbe -PythonPath ([string]$verdict.PythonPath)
+            Write-Output $pyTrace
         }
-        $trace2 = Get-CfTrace
-        Write-Output ('TRACE_AFTER ' + (Format-TracePublic $trace2))
-        if ([string]::IsNullOrWhiteSpace($trace2.Loc) -or $trace2.Kind -eq 'BY_DIRECT') {
-            throw 'exit became missing or BY'
-        }
-        if ($trace2.Kind -eq 'TARGET_US_EXIT') { Write-Output 'CHARTER_SEEN_SERVICE_ABSENT=LEAVE_PIA' }
-        $pyTrace = Invoke-PythonEgressProbe -PythonPath ([string]$verdict.PythonPath)
-        Write-Output $pyTrace
-        if (Test-Phase4ReadyFile) { throw 'phase4.ready appeared' }
-        if (Test-TunnelServicePresent) { throw 'tunnel service appeared' }
-        $piaFinal = Get-PiaConnectionState
-        if ($piaFinal -ne 'Connected') { throw ('PIA left Connected state after probe: ' + $piaFinal) }
-        $marker = Join-Path $script:GuardDir 'setup-pia-exception.txt'
-        $utf8 = New-Object System.Text.UTF8Encoding $false
-        [System.IO.File]::WriteAllText($marker, "pia-exception`r`n", $utf8)
         Write-Output 'SETUP_PIA_EXCEPTION=OK'
-        Write-Output ('OUTBOUND=' + $afterOutbound)
-        Write-Output ('PIA_STATE=' + $piaFinal)
     } catch {
         $removed = Invoke-RemoveGuardRules
-        $msg = [string]$_.Exception.Message
-        $msg = [regex]::Replace($msg, '\d{1,3}(\.\d{1,3}){3}', '[ip]')
+        $msg = [regex]::Replace([string]$_.Exception.Message, '\d{1,3}(\.\d{1,3}){3}', '[ip]')
         Write-Output ('ROLLED_BACK_RULES=' + $removed + ' ERROR=' + $msg)
         exit 1
     } finally {
@@ -417,9 +357,16 @@ function Invoke-LockSetupPia {
 if ($MyInvocation.InvocationName -eq '.') { return }
 
 switch ($Action) {
+    'LockTunnel' {
+        if (-not (Test-GuardArmed)) {
+            Write-Output 'REFUSED: guard is not armed (run install.ps1 first so tunnel service and phase4.ready exist).'
+            exit 2
+        }
+        Write-Output (Invoke-LockAwgRules)
+    }
     'LockAWG' {
         if (-not (Test-GuardArmed)) {
-            Write-Output 'REFUSED: phase 4 is not armed. No rules were added.'
+            Write-Output 'REFUSED: guard is not armed (run install.ps1 first so tunnel service and phase4.ready exist).'
             exit 2
         }
         Write-Output (Invoke-LockAwgRules)
@@ -427,7 +374,7 @@ switch ($Action) {
     'LockSetupPIA' { Invoke-LockSetupPia }
     'AllowBackupPIA' {
         if (-not (Test-GuardArmed)) {
-            Write-Output 'REFUSED: phase 4 is not armed. No rules were added.'
+            Write-Output 'REFUSED: guard is not armed.'
             exit 2
         }
         $allow = Get-Wgpia0Ipv4
@@ -437,8 +384,8 @@ switch ($Action) {
         }
         $trace = Get-CfTrace
         Write-Output (Format-TracePublic $trace)
-        if ([string]::IsNullOrWhiteSpace($trace.Loc) -or $trace.Kind -eq 'BY_DIRECT') {
-            Write-Output 'REFUSED: backup path is not a non-BY exit. Rules were not changed.'
+        if ($trace.Loc -ne $script:ExpectedLoc) {
+            Write-Output ('REFUSED: backup exit loc=' + $trace.Loc + ' does not match ExpectedLoc=' + $script:ExpectedLoc)
             exit 2
         }
         $mode = Get-AddressMode

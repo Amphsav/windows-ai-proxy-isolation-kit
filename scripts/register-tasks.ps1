@@ -1,24 +1,37 @@
-# VPN-Guard v2 task registration.
-# Registers Watchdog, Watchdog-Boot, and SleepKill already disabled.
-# Refuses to enable them. Does not subscribe to firewall events.
-# Disables Cutover and leaves its script as a no-op.
+# VPN-Guard v2 task registration (config-driven).
+# Registers VPN-Guard-Watchdog-Boot, VPN-Guard-Watchdog, and VPN-Guard-SleepKill.
+# NEVER subscribes to Windows Firewall events (EventID 2071/2073 storm prevention).
+# Usage:
+#   -KeepDisabled : registers tasks in Disabled state (staging before cutover)
+#   -Enable       : registers AND enables tasks (requires guard to be armed: tunnel service + phase4.ready)
 
 param(
-    [switch]$KeepDisabled
+    [switch]$KeepDisabled,
+    [switch]$Enable
 )
 
 $ErrorActionPreference = 'Stop'
 if (Get-Variable -Name PSNativeCommandUseErrorActionPreference -ErrorAction SilentlyContinue) {
     $PSNativeCommandUseErrorActionPreference = $false
 }
+. (Join-Path $PSScriptRoot 'VPNGuard-Common.ps1')
 
-if (-not $KeepDisabled) {
-    Write-Output 'REFUSED: pass -KeepDisabled. Enabling tasks is phase 4.'
+if ($KeepDisabled -and $Enable) {
+    Write-Output 'REFUSED: specify either -KeepDisabled or -Enable, not both.'
+    exit 2
+}
+if ((-not $KeepDisabled) -and (-not $Enable)) {
+    Write-Output 'REFUSED: pass -KeepDisabled (staging) or -Enable (live armed guard).'
+    exit 2
+}
+if ($Enable -and (-not (Test-GuardArmed))) {
+    Write-Output 'REFUSED: -Enable requires an armed guard (tunnel service + phase4.ready). Run install.ps1 first.'
     exit 2
 }
 
-$root = 'C:\ProgramData\VPN-Guard'
+$root = $script:GuardDir
 $ps = 'C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe'
+$enabledXml = if ($Enable) { 'true' } else { 'false' }
 
 function New-GuardTaskXml {
     param([string]$Arguments, [string]$Triggers, [string]$Limit)
@@ -26,7 +39,7 @@ function New-GuardTaskXml {
 <?xml version="1.0" encoding="UTF-16"?>
 <Task version="1.2" xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">
   <RegistrationInfo>
-    <Description>VPN-Guard v2. Disabled until phase 4.</Description>
+    <Description>VPN-Guard v2 App-Scoped Kill Switch Watchdog (no firewall EventID triggers).</Description>
   </RegistrationInfo>
   <Triggers>
 $Triggers
@@ -45,7 +58,7 @@ $Triggers
     <StartWhenAvailable>true</StartWhenAvailable>
     <RunOnlyIfNetworkAvailable>false</RunOnlyIfNetworkAvailable>
     <AllowStartOnDemand>true</AllowStartOnDemand>
-    <Enabled>false</Enabled>
+    <Enabled>$enabledXml</Enabled>
     <Hidden>false</Hidden>
     <RunOnlyIfIdle>false</RunOnlyIfIdle>
     <WakeToRun>false</WakeToRun>
@@ -63,17 +76,22 @@ $Triggers
     return $xml
 }
 
-function Register-DisabledTask {
+function Register-GuardTaskSafe {
     param([string]$Name, [string]$Xml)
     Register-ScheduledTask -TaskName $Name -Xml $Xml -Force | Out-Null
-    Disable-ScheduledTask -TaskName $Name | Out-Null
+    if ($Enable) {
+        Enable-ScheduledTask -TaskName $Name | Out-Null
+    } else {
+        Disable-ScheduledTask -TaskName $Name | Out-Null
+    }
     $task = Get-ScheduledTask -TaskName $Name
-    if ([string]$task.State -ne 'Disabled') {
-        throw ($Name + ' is not Disabled after registration')
+    $wantState = if ($Enable) { 'Ready' } else { 'Disabled' }
+    if ([string]$task.State -ne $wantState) {
+        throw ($Name + ' ended in state ' + $task.State + ' (expected ' + $wantState + ')')
     }
     $exported = Export-ScheduledTask -TaskName $Name
     if ($exported -match '2071|2073|EventID=2003|EventID=2004|EventID=2005|EventID=2006|EventID=2008|EventID=2097|Windows Firewall') {
-        throw ($Name + ' still contains a firewall trigger')
+        throw ($Name + ' contains a forbidden firewall event trigger')
     }
     Write-Output ($Name + ' STATE=' + $task.State)
 }
@@ -111,7 +129,7 @@ $watchTriggers = @'
         <Duration>P1D</Duration>
         <StopAtDurationEnd>true</StopAtDurationEnd>
       </Repetition>
-      <StartBoundary>2026-12-13T00:00:00</StartBoundary>
+      <StartBoundary>2026-01-01T00:00:00</StartBoundary>
       <Enabled>true</Enabled>
       <ScheduleByDay>
         <DaysInterval>1</DaysInterval>
@@ -131,21 +149,12 @@ $bootArgs = '-NoProfile -ExecutionPolicy Bypass -File "' + (Join-Path $root 'vpn
 $watchArgs = '-NoProfile -ExecutionPolicy Bypass -File "' + (Join-Path $root 'vpn-watchdog.ps1') + '"'
 $sleepArgs = '-NoProfile -ExecutionPolicy Bypass -File "' + (Join-Path $root 'ai-guard.ps1') + '" -IncludeChrome -ConfirmKill'
 
-Register-DisabledTask -Name 'VPN-Guard-Watchdog-Boot' -Xml (New-GuardTaskXml -Arguments $bootArgs -Triggers $bootTriggers -Limit 'PT10M')
-Register-DisabledTask -Name 'VPN-Guard-Watchdog' -Xml (New-GuardTaskXml -Arguments $watchArgs -Triggers $watchTriggers -Limit 'PT10M')
-Register-DisabledTask -Name 'VPN-Guard-SleepKill' -Xml (New-GuardTaskXml -Arguments $sleepArgs -Triggers $sleepTriggers -Limit 'PT2M')
+Register-GuardTaskSafe -Name 'VPN-Guard-Watchdog-Boot' -Xml (New-GuardTaskXml -Arguments $bootArgs -Triggers $bootTriggers -Limit 'PT10M')
+Register-GuardTaskSafe -Name 'VPN-Guard-Watchdog' -Xml (New-GuardTaskXml -Arguments $watchArgs -Triggers $watchTriggers -Limit 'PT10M')
+Register-GuardTaskSafe -Name 'VPN-Guard-SleepKill' -Xml (New-GuardTaskXml -Arguments $sleepArgs -Triggers $sleepTriggers -Limit 'PT2M')
 
-$cutover = Get-ScheduledTask -TaskName 'VPN-Guard-Cutover' -ErrorAction SilentlyContinue
-if ($null -ne $cutover) {
-    Disable-ScheduledTask -TaskName 'VPN-Guard-Cutover' | Out-Null
-    $cutover = Get-ScheduledTask -TaskName 'VPN-Guard-Cutover'
-    Write-Output ('VPN-Guard-Cutover STATE=' + $cutover.State)
+if ($Enable) {
+    Write-Output 'TASKS_ENABLED=YES'
+} else {
+    Write-Output 'TASKS_DISABLED=YES'
 }
-
-$names = @('VPN-Guard-Cutover', 'VPN-Guard-Watchdog', 'VPN-Guard-Watchdog-Boot', 'VPN-Guard-SleepKill')
-foreach ($name in $names) {
-    $task = Get-ScheduledTask -TaskName $name -ErrorAction SilentlyContinue
-    if ($null -eq $task) { continue }
-    if ([string]$task.State -ne 'Disabled') { throw ($name + ' ended enabled') }
-}
-Write-Output 'TASKS_DISABLED=YES'

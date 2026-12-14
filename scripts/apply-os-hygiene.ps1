@@ -1,0 +1,188 @@
+﻿# VPN-Guard v2 Windows 10/11 OS Hygiene Hardening Script
+# Closes OS-level geo/network leak vectors without breaking Windows networking:
+#   - DisableIPv6           : Unbinds ms_tcpip6 on active physical NICs + disables Teredo/6to4/ISATAP
+#   - SetDnsCloudflare      : Sets 1.1.1.1 / 1.0.0.1 on physical NICs (no ISP DNS, no Google 8.8.8.8 ECS)
+#   - DisableSMHNR          : Sets DisableSmartNameResolution = 1 (closes parallel DNS leak)
+#   - Timezone / GeoId      : Matches OS timezone & GeoId to your VPN exit (disables tzautoupdate, keeps W32Time)
+#   - DisableLocation       : Disables lfsvc + sets 4 Location ConsentStore roots to Deny (blocks Wi-Fi BSSID geo)
+#   - DisableStandbyNetwork : Disables Modern Standby S0 network (SUB_NONE CONNECTIVITYINSTANDBY=0) & Fast Startup
+#   - ConfigureChromePolicies: Sets Chrome DnsOverHttpsMode=off & WebRtcIPHandling=disable_non_proxied_udp
+#   - ConfigureEdgePolicies  : Sets Edge DnsOverHttpsMode=off & WebRtcLocalhostIpHandling=disable_non_proxied_udp
+#
+# Common Timezone / GeoId presets:
+#   US East (NY/FL/MIA): -Timezone "Eastern Standard Time"  -GeoId 244
+#   US West (LA/SF/SEA): -Timezone "Pacific Standard Time"  -GeoId 244
+#   Germany (FRA/BER):   -Timezone "W. Europe Standard Time" -GeoId 94
+#   Netherlands (AMS):   -Timezone "W. Europe Standard Time" -GeoId 176
+#   UK (LON):            -Timezone "GMT Standard Time"       -GeoId 242
+#   Canada East (TOR):   -Timezone "Eastern Standard Time"   -GeoId 39
+#   Poland (WAW):        -Timezone "Central European Standard Time" -GeoId 191
+#
+# Usage (Run PowerShell as Administrator):
+#   powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\scripts\apply-os-hygiene.ps1 -All -Timezone "Eastern Standard Time" -GeoId 244 -DryRun
+
+param(
+    [switch]$All,
+    [switch]$DisableIPv6,
+    [switch]$SetDnsCloudflare,
+    [switch]$DisableSMHNR,
+    [switch]$DisableLocation,
+    [switch]$DisableStandbyNetwork,
+    [switch]$ConfigureChromePolicies,
+    [switch]$ConfigureEdgePolicies,
+    [string]$Timezone = '',
+    [int]$GeoId = 0,
+    [switch]$DryRun
+)
+
+$ErrorActionPreference = 'Stop'
+
+function Test-IsAdmin {
+    $id = [Security.Principal.WindowsIdentity]::GetCurrent()
+    $p = New-Object Security.Principal.WindowsPrincipal($id)
+    return $p.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
+}
+
+if ((-not $DryRun) -and (-not (Test-IsAdmin))) {
+    Write-Error 'apply-os-hygiene.ps1 must be run as Administrator (or pass -DryRun to preview).'
+    exit 2
+}
+
+if ($All) {
+    $DisableIPv6 = $true
+    $SetDnsCloudflare = $true
+    $DisableSMHNR = $true
+    $DisableLocation = $true
+    $DisableStandbyNetwork = $true
+    $ConfigureChromePolicies = $true
+    $ConfigureEdgePolicies = $true
+}
+
+function Step-Log {
+    param([string]$Tag, [string]$Msg)
+    $prefix = if ($DryRun) { '[DRY-RUN] ' } else { '[APPLY] ' }
+    Write-Output ($prefix + $Tag + ': ' + $Msg)
+}
+
+function Set-RegDwordSafe {
+    param([string]$Path, [string]$Name, [int]$Value)
+    Step-Log 'REG' ($Path + '\' + $Name + ' = ' + $Value)
+    if ($DryRun) { return }
+    if (-not (Test-Path -LiteralPath $Path)) { New-Item -Path $Path -Force | Out-Null }
+    New-ItemProperty -Path $Path -Name $Name -Value $Value -PropertyType DWord -Force | Out-Null
+}
+
+function Set-RegStringSafe {
+    param([string]$Path, [string]$Name, [string]$Value)
+    Step-Log 'REG' ($Path + '\' + $Name + ' = "' + $Value + '"')
+    if ($DryRun) { return }
+    if (-not (Test-Path -LiteralPath $Path)) { New-Item -Path $Path -Force | Out-Null }
+    New-ItemProperty -Path $Path -Name $Name -Value $Value -PropertyType String -Force | Out-Null
+}
+
+# Physical adapters only (never touch VPN/WireGuard/AmneziaWG/Hyper-V/Loopback)
+$physNics = @(Get-NetAdapter -Physical -ErrorAction SilentlyContinue | Where-Object {
+    $_.InterfaceDescription -notmatch 'WireGuard|Amnezia|Wintun|TAP|Hyper-V|Loopback|Bluetooth'
+})
+
+# 1. IPv6 + Transition Tunnels
+if ($DisableIPv6) {
+    foreach ($nic in $physNics) {
+        Step-Log 'IPV6' ('Disable ms_tcpip6 on adapter "' + $nic.Name + '"')
+        if (-not $DryRun) {
+            Disable-NetAdapterBinding -Name $nic.Name -ComponentID ms_tcpip6 -ErrorAction SilentlyContinue | Out-Null
+        }
+    }
+    Step-Log 'IPV6' 'Disable Teredo, 6to4, ISATAP transition tunnels'
+    if (-not $DryRun) {
+        Set-NetTeredoConfiguration -Type Disabled -ErrorAction SilentlyContinue | Out-Null
+        Set-Net6to4Configuration -State Disabled -ErrorAction SilentlyContinue | Out-Null
+        Set-NetIsatapConfiguration -State Disabled -ErrorAction SilentlyContinue | Out-Null
+    }
+}
+
+# 2. Cloudflare DNS (1.1.1.1 / 1.0.0.1 — no EDNS Client Subnet leak unlike 8.8.8.8)
+if ($SetDnsCloudflare) {
+    foreach ($nic in $physNics) {
+        Step-Log 'DNS' ('Set IPv4 DNS 1.1.1.1, 1.0.0.1 on "' + $nic.Name + '"')
+        if (-not $DryRun) {
+            Set-DnsClientServerAddress -InterfaceIndex $nic.ifIndex -ServerAddresses @('1.1.1.1', '1.0.0.1') -ErrorAction SilentlyContinue
+        }
+    }
+    if (-not $DryRun) { Clear-DnsClientCache -ErrorAction SilentlyContinue }
+}
+
+# 3. Close Windows SMHNR (Smart Multi-Homed Name Resolution parallel DNS leak)
+if ($DisableSMHNR) {
+    Set-RegDwordSafe -Path 'HKLM:\SOFTWARE\Policies\Microsoft\Windows NT\DNSClient' -Name 'DisableSmartNameResolution' -Value 1
+}
+
+# 4. Timezone + disable tzautoupdate + keep W32Time synchronized
+if (-not [string]::IsNullOrWhiteSpace($Timezone)) {
+    $validTz = Get-TimeZone -Id $Timezone -ErrorAction SilentlyContinue
+    if ($null -eq $validTz) {
+        Write-Error ('Invalid Windows TimeZone ID: "' + $Timezone + '". Run Get-TimeZone -ListAvailable to see valid IDs.')
+        exit 2
+    }
+    Step-Log 'TIMEZONE' ('Set-TimeZone -Id "' + $Timezone + '", disable tzautoupdate, keep W32Time running')
+    if (-not $DryRun) {
+        Set-TimeZone -Id $Timezone
+        Stop-Service -Name 'tzautoupdate' -Force -ErrorAction SilentlyContinue
+        Set-Service -Name 'tzautoupdate' -StartupType Disabled -ErrorAction SilentlyContinue
+        Set-Service -Name 'W32Time' -StartupType Automatic -ErrorAction SilentlyContinue
+        Start-Service -Name 'W32Time' -ErrorAction SilentlyContinue
+    }
+}
+
+if ($GeoId -gt 0) {
+    Step-Log 'GEOID' ('Set-WinHomeLocation -GeoId ' + $GeoId)
+    if (-not $DryRun) {
+        Set-WinHomeLocation -GeoId $GeoId
+    }
+}
+
+# 5. Disable Windows Location Service (Wi-Fi BSSID triangulation leak on Win11 24H2/25H2/26H2)
+if ($DisableLocation) {
+    Step-Log 'LOCATION' 'Stop & Disable lfsvc + set 4 Location ConsentStore roots to Deny'
+    if (-not $DryRun) {
+        Stop-Service -Name 'lfsvc' -Force -ErrorAction SilentlyContinue
+        Set-Service -Name 'lfsvc' -StartupType Disabled -ErrorAction SilentlyContinue
+    }
+    $locPaths = @(
+        'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\CapabilityAccessManager\ConsentStore\location',
+        'HKCU:\SOFTWARE\Microsoft\Windows\CurrentVersion\CapabilityAccessManager\ConsentStore\location',
+        'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\CapabilityAccessManager\ConsentStore\location\NonPackaged',
+        'HKCU:\SOFTWARE\Microsoft\Windows\CurrentVersion\CapabilityAccessManager\ConsentStore\location\NonPackaged'
+    )
+    foreach ($lp in $locPaths) {
+        Set-RegStringSafe -Path $lp -Name 'Value' -Value 'Deny'
+    }
+}
+
+# 6. Modern Standby S0 Disconnected + Disable Fast Startup (prevents pre-tunnel wake leaks)
+if ($DisableStandbyNetwork) {
+    # Note: On Windows 11 24H2/26H2, SUB_NONE CONNECTIVITYINSTANDBY=0 is required (SUB_SLEEP alone is ignored).
+    Step-Log 'POWER' 'Set SUB_NONE CONNECTIVITYINSTANDBY=0 (AC+DC) and HiberbootEnabled=0'
+    if (-not $DryRun) {
+        & powercfg.exe /setdcvalueindex scheme_current sub_none CONNECTIVITYINSTANDBY 0 2>$null | Out-Null
+        & powercfg.exe /setacvalueindex scheme_current sub_none CONNECTIVITYINSTANDBY 0 2>$null | Out-Null
+        & powercfg.exe /setactive scheme_current 2>$null | Out-Null
+    }
+    Set-RegDwordSafe -Path 'HKLM:\SYSTEM\CurrentControlSet\Control\Session Manager\Power' -Name 'HiberbootEnabled' -Value 0
+}
+
+# 7. Browser Policies (Chrome & Edge: DoH OFF + WebRTC disable_non_proxied_udp)
+# IMPORTANT: Chrome uses WebRtcIPHandling; Edge uses WebRtcLocalhostIpHandling!
+if ($ConfigureChromePolicies) {
+    $cp = 'HKLM:\SOFTWARE\Policies\Google\Chrome'
+    Set-RegStringSafe -Path $cp -Name 'DnsOverHttpsMode' -Value 'off'
+    Set-RegStringSafe -Path $cp -Name 'WebRtcIPHandling' -Value 'disable_non_proxied_udp'
+}
+
+if ($ConfigureEdgePolicies) {
+    $ep = 'HKLM:\SOFTWARE\Policies\Microsoft\Edge'
+    Set-RegStringSafe -Path $ep -Name 'DnsOverHttpsMode' -Value 'off'
+    Set-RegStringSafe -Path $ep -Name 'WebRtcLocalhostIpHandling' -Value 'disable_non_proxied_udp'
+}
+
+Write-Output $(if ($DryRun) { 'OS_HYGIENE_DRY_RUN_OK' } else { 'OS_HYGIENE_APPLIED_OK (restart Chrome/Edge so new policies take effect)' })

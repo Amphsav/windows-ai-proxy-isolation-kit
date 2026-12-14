@@ -1,6 +1,5 @@
-# VPN-Guard v2 button handler (v2-2026-12-14-final-safe).
+# VPN-Guard v2 button handler (config-driven, v2.1-turnkey-safe).
 # Only parameter: -Action On, Off, or BackupPIA (optional -SkipKillProcesses for automated self-test only).
-# -On and -Off are intentionally not defined.
 # NEVER sets DefaultOutboundAction=Block. Wi-Fi and Edge stay alive on Off and on failed On.
 
 param(
@@ -17,7 +16,7 @@ if (Get-Variable -Name PSNativeCommandUseErrorActionPreference -ErrorAction Sile
 . (Join-Path $PSScriptRoot 'VPNGuard-Common.ps1')
 
 function Test-DirectWifiHealthy {
-    $wifi = @(Get-NetAdapter -ErrorAction SilentlyContinue | Where-Object { $_.Status -eq 'Up' -and $_.Name -ne 'wg-tunnel' -and $_.Name -ne 'wgpia0' })
+    $wifi = @(Get-NetAdapter -ErrorAction SilentlyContinue | Where-Object { $_.Status -eq 'Up' -and $_.Name -ne $script:TunnelAdapter -and $_.Name -ne 'wgpia0' })
     $dns = Get-Service -Name 'Dnscache' -ErrorAction SilentlyContinue
     $nla = Get-Service -Name 'NlaSvc' -ErrorAction SilentlyContinue
     $outBlocked = $false
@@ -35,20 +34,21 @@ function Test-DirectWifiHealthy {
 
 function Invoke-ToggleOn {
     Invoke-EnsureOutboundAllow | Out-Null
-    Stop-PiaSoft
+    if ($script:BackupPiaEnabled -or (Test-Path -LiteralPath $script:Piactl)) {
+        Stop-PiaSoft
+    }
     if (-not (Test-AiBlockLockedToIp -ExpectedIp $script:TunnelIp)) {
         Invoke-LockAwgRules | Out-Null
     }
     try {
         $svc = Get-Service -Name $script:TunnelService -ErrorAction SilentlyContinue
-        if ($null -eq $svc) { throw 'tunnel service missing' }
+        if ($null -eq $svc) { throw ('tunnel service missing: ' + $script:TunnelService) }
         if ($svc.Status -ne 'Running') {
             Start-AwgTunnelService
         }
     } catch {
         Set-ManualOffFlag
-        $stopErr = ''
-    try { Stop-AwgTunnelService } catch { $stopErr = $_.Exception.Message }
+        try { Stop-AwgTunnelService } catch { }
         Write-GuardLog 'vpn-toggle.log' ('ON start-failed tunnel-stopped wifi-alive err=' + $_.Exception.Message)
         Write-Output 'ON FAILED: tunnel stopped so Wi-Fi/Edge stay alive; AI+Chrome remain locked.'
         exit 1
@@ -60,7 +60,7 @@ function Invoke-ToggleOn {
         if (Test-TunnelIpAssigned) {
             $trace = Get-CfTrace
             $lastPublic = Format-TracePublic $trace
-            if ($trace.Loc -eq 'US') {
+            if ($trace.Loc -eq $script:ExpectedLoc) {
                 $confirmed = $true
                 break
             }
@@ -70,16 +70,15 @@ function Invoke-ToggleOn {
     }
     if (-not $confirmed) {
         Set-ManualOffFlag
-        $stopErr = ''
-    try { Stop-AwgTunnelService } catch { $stopErr = $_.Exception.Message }
-        Write-GuardLog 'vpn-toggle.log' ('ON failed-safe ' + $lastPublic + ' tunnel-stopped wifi-alive')
-        Write-Output ('ON NOT CONFIRMED (' + $lastPublic + '): tunnel stopped so Wi-Fi/Edge stay alive; AI+Chrome remain locked.')
+        try { Stop-AwgTunnelService } catch { }
+        Write-GuardLog 'vpn-toggle.log' ('ON failed-safe ' + $lastPublic + ' expected=' + $script:ExpectedLoc + ' tunnel-stopped wifi-alive')
+        Write-Output ('ON NOT CONFIRMED (' + $lastPublic + ', expected loc=' + $script:ExpectedLoc + '): tunnel stopped so Wi-Fi/Edge stay alive; AI+Chrome remain locked.')
         exit 1
     }
     Clear-DnsClientCache -ErrorAction SilentlyContinue
     Remove-ManualOffFlag
     Write-GuardLog 'vpn-toggle.log' ('ON confirmed ' + $lastPublic + ' hole=' + $script:TunnelIp)
-    Write-Output ('OK: ' + $lastPublic + ' (AI+Chrome active through US tunnel)')
+    Write-Output ('OK: ' + $lastPublic + ' (AI+Chrome active through ' + $script:ExpectedLoc + ' tunnel)')
 }
 
 function Invoke-ToggleOff {
@@ -101,18 +100,24 @@ function Invoke-ToggleOff {
     $health = Test-DirectWifiHealthy
     $status = ('direct-wifi=' + $health.WifiUp + ' dns=' + $health.DnsRunning + ' nla=' + $health.NlaRunning + ' outBlock=' + $health.OutboundBlocked)
     Write-GuardLog 'vpn-toggle.log' ('OFF confirmed ' + $killTag + ' ' + $status + ' ai-locked=' + $script:TunnelIp)
-    if (-not [string]::IsNullOrWhiteSpace($stopErr) -or -not $health.WifiUp -or $health.OutboundBlocked) { Write-Output ('OFF WARN: ' + $status + ' stopErr=' + $stopErr); exit 1 }
-    Write-Output ('OFF OK: Direct Wi-Fi alive (Edge/banks open), AI+Chrome locked. ' + $status)
+    if (-not [string]::IsNullOrWhiteSpace($stopErr) -or -not $health.WifiUp -or $health.OutboundBlocked) {
+        Write-Output ('OFF WARN: ' + $status + ' stopErr=' + $stopErr)
+        exit 1
+    }
+    Write-Output ('OFF OK: Direct Wi-Fi alive (Edge/local sites open), AI+Chrome locked. ' + $status)
 }
 
 function Invoke-ToggleBackup {
+    if (-not (Test-Path -LiteralPath $script:Piactl)) {
+        Write-Output 'BACKUP REFUSED: Private Internet Access (piactl.exe) is not installed.'
+        exit 2
+    }
     Set-ManualOffFlag
     Invoke-EnsureOutboundAllow | Out-Null
     if (-not $SkipKillProcesses) {
         Stop-AiProcesses -IncludeChrome -ConfirmKill | Out-Null
     }
-    $stopErr = ''
-    try { Stop-AwgTunnelService } catch { $stopErr = $_.Exception.Message }
+    try { Stop-AwgTunnelService } catch { }
     Start-PiaSoft
     $deadline = (Get-Date).AddSeconds(45)
     $allow = $null
@@ -129,14 +134,15 @@ function Invoke-ToggleBackup {
     }
     $trace = Get-CfTrace
     $public = Format-TracePublic $trace
-    if ($trace.Loc -ne 'US') {
+    if ($trace.Loc -ne $script:ExpectedLoc) {
         try { Stop-PiaSoft } catch { }
-        Write-GuardLog 'vpn-toggle.log' ('BACKUP refused ' + $public)
-        Write-Output ('BACKUP REFUSED: unsafe exit ' + $public)
+        Write-GuardLog 'vpn-toggle.log' ('BACKUP refused ' + $public + ' expected=' + $script:ExpectedLoc)
+        Write-Output ('BACKUP REFUSED: unsafe exit ' + $public + ' (expected loc=' + $script:ExpectedLoc + ')')
         exit 2
     }
     $mode = Get-AddressMode
     $applied = Invoke-ApplyAiBlock -AllowIp $allow -Mode $mode
+    Clear-DnsClientCache -ErrorAction SilentlyContinue
     Write-GuardLog 'vpn-toggle.log' ('BACKUP confirmed ' + $public + ' ' + $applied)
     Write-Output ('BACKUP OK (PIA): ' + $public)
 }
@@ -144,8 +150,8 @@ function Invoke-ToggleBackup {
 if ($MyInvocation.InvocationName -eq '.') { return }
 
 if (-not (Test-GuardArmed)) {
-    Write-GuardLog 'vpn-toggle.log' ('REFUSED action=' + $Action + ' reason=phase4-not-armed')
-    Write-Output 'REFUSED: phase 4 is not armed. No rules or processes were changed.'
+    Write-GuardLog 'vpn-toggle.log' ('REFUSED action=' + $Action + ' reason=guard-not-armed')
+    Write-Output 'REFUSED: guard is not armed (run install.ps1 first). No rules or processes were changed.'
     exit 2
 }
 

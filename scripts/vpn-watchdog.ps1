@@ -1,7 +1,7 @@
-# VPN-Guard v2 watchdog (v2-2026-12-14-final-safe).
+# VPN-Guard v2 watchdog (config-driven, v2.1-turnkey-safe).
 # No firewall-event triggers (no EventID 2071/2073). Never sets DefaultOutboundAction=Block.
 # On Circuit-Breaker trip (3 failed restarts), stops the dead tunnel so Wi-Fi/Edge stay alive
-# while AIBlock rules keep AI+Chrome 100% locked against Belarus IP, then retries in 15 min.
+# while AIBlock rules keep AI+Chrome 100% locked against native ISP leaks, then retries in 15 min.
 
 param(
     [switch]$OnBoot,
@@ -55,7 +55,9 @@ function Invoke-WatchdogBody {
                 $applied = Invoke-LockAwgRules
                 Write-GuardLog 'vpn-watchdog.log' ('onboot ' + $applied)
             }
-            Stop-PiaSoft
+            if ($script:BackupPiaEnabled -or (Test-Path -LiteralPath $script:Piactl)) {
+                Stop-PiaSoft
+            }
             $svc = Get-Service -Name $script:TunnelService -ErrorAction SilentlyContinue
             if ($svc -and ($svc.Status -ne 'Running')) {
                 Start-AwgTunnelService

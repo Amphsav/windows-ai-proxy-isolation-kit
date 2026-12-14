@@ -1,0 +1,323 @@
+﻿# VPN-Guard v2 Turnkey Installer (Variant B — Non-Bricking App-Scoped Kill Switch)
+# Takes ANY WireGuard or AmneziaWG .conf file and safely configures:
+#   1. Admin-protected C:\ProgramData\VPN-Guard\ with locked .conf ACL (SYSTEM + Administrators only)
+#   2. Generated config.psd1 (TunnelClient, TunnelAdapter, TunnelIp, ExpectedLoc, etc.)
+#   3. Windows tunnel service (AmneziaWG 3.x or official WireGuard) + sc failure auto-restart
+#   4. Live exit country verification via https://www.cloudflare.com/cdn-cgi/trace (--noproxy * -4)
+#   5. phase4.ready latch (created ONLY after live exit matches ExpectedLoc!)
+#   6. Firewall ProbeSyntax + App-Scoped LockTunnel rules (DefaultOutboundAction STAYS Allow!)
+#   7. Scheduled tasks (Boot, Watchdog, SleepKill — NO firewall EventID 2071/2073 triggers)
+#   8. Safe Desktop shortcuts (pointing to Admin-protected C:\ProgramData\VPN-Guard\*.cmd — zero EoP)
+#
+# Usage (Run PowerShell as Administrator):
+#   powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\scripts\install.ps1 `
+#       -ConfPath "C:\path\to\your-vpn.conf" -ExpectedLoc US -TunnelName wg-ai
+#
+# Add -DryRun to validate your .conf and preview every step without changing Windows!
+
+param(
+    [Parameter(Mandatory = $true)]
+    [string]$ConfPath,
+
+    [Parameter(Mandatory = $true)]
+    [ValidatePattern('^[A-Za-z]{2}$')]
+    [string]$ExpectedLoc,
+
+    [ValidatePattern('^[A-Za-z0-9_-]{2,24}$')]
+    [string]$TunnelName = 'wg-ai',
+
+    [ValidateSet('Auto', 'AmneziaWG', 'WireGuard')]
+    [string]$TunnelClient = 'Auto',
+
+    [string]$GuardDir = 'C:\ProgramData\VPN-Guard',
+
+    [string]$ExpectedExitIp = '',
+
+    [switch]$SkipTasks,
+    [switch]$SkipShortcuts,
+    [switch]$DryRun
+)
+
+$ErrorActionPreference = 'Stop'
+if (Get-Variable -Name PSNativeCommandUseErrorActionPreference -ErrorAction SilentlyContinue) {
+    $PSNativeCommandUseErrorActionPreference = $false
+}
+
+function Test-IsAdmin {
+    $id = [Security.Principal.WindowsIdentity]::GetCurrent()
+    $p = New-Object Security.Principal.WindowsPrincipal($id)
+    return $p.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
+}
+
+if ((-not $DryRun) -and (-not (Test-IsAdmin))) {
+    Write-Error 'install.ps1 must be run as Administrator (or pass -DryRun to preview).'
+    exit 2
+}
+
+$ExpectedLoc = $ExpectedLoc.Trim().ToUpperInvariant()
+
+# 1. Validate source .conf file
+if (-not (Test-Path -LiteralPath $ConfPath)) {
+    Write-Error ('Config file not found: ' + $ConfPath)
+    exit 2
+}
+$confLines = [System.IO.File]::ReadAllLines($ConfPath)
+$parsedIp = ''
+$hasPrivKey = $false
+$hasEndpoint = $false
+$hasFullRouteV4 = $false
+$hasAwgObfuscation = $false
+$endpointIsDomain = $false
+
+foreach ($line in $confLines) {
+    $t = $line.Trim()
+    if ($t -match '^\s*#' -or [string]::IsNullOrWhiteSpace($t)) { continue }
+    if ($t -match '^Address\s*=\s*(\d{1,3}(?:\.\d{1,3}){3})(?:/\d+)?') {
+        $parsedIp = $Matches[1]
+    }
+    if ($t -match '^PrivateKey\s*=\s*\S+') { $hasPrivKey = $true }
+    if ($t -match '^Endpoint\s*=\s*([^\s:]+):\d+') {
+        $hasEndpoint = $true
+        $epHost = $Matches[1]
+        $dummy = $null
+        if (-not [System.Net.IPAddress]::TryParse($epHost, [ref]$dummy)) {
+            $endpointIsDomain = $true
+        }
+    }
+    if ($t -match '^AllowedIPs\s*=.*0\.0\.0\.0/0') { $hasFullRouteV4 = $true }
+    if ($t -match '^(Jc|Jmin|Jmax|S1|S2|H1|H2|H3|H4)\s*=') { $hasAwgObfuscation = $true }
+}
+
+if ([string]::IsNullOrWhiteSpace($parsedIp)) {
+    Write-Error 'Could not parse IPv4 Address = X.X.X.X/... from [Interface] in your .conf file.'
+    exit 2
+}
+if (-not $hasPrivKey -or -not $hasEndpoint) {
+    Write-Error 'Invalid WireGuard/AmneziaWG .conf: missing PrivateKey or Endpoint.'
+    exit 2
+}
+
+Write-Output ('CONF_CHECK: TunnelIp=' + $parsedIp + ' FullRouteV4=' + $hasFullRouteV4 + ' AwgObfuscation=' + $hasAwgObfuscation + ' DomainEndpoint=' + $endpointIsDomain)
+if (-not $hasFullRouteV4) {
+    Write-Warning 'AllowedIPs does NOT contain 0.0.0.0/0 (split-tunnel detected!). For full AI leak protection, set AllowedIPs = 0.0.0.0/0, ::/0.'
+}
+if (-not $hasAwgObfuscation) {
+    Write-Warning 'Config has NO AmneziaWG obfuscation parameters (Jc/S1/S2/H1..H4) — this is plain WireGuard. Target AI platforms cannot see the WG handshake, but strict ISP DPI may detect/throttle plain WireGuard.'
+}
+
+# 2. Detect VPN client binary (AmneziaWG vs WireGuard)
+$awgGui = Join-Path $env:ProgramFiles 'AmneziaWG\amneziawg.exe'
+$wgGui  = Join-Path $env:ProgramFiles 'WireGuard\wireguard.exe'
+
+$resolvedClient = $TunnelClient
+if ($resolvedClient -eq 'Auto') {
+    if ($hasAwgObfuscation -and (Test-Path -LiteralPath $awgGui)) {
+        $resolvedClient = 'AmneziaWG'
+    } elseif (Test-Path -LiteralPath $awgGui) {
+        $resolvedClient = 'AmneziaWG'
+    } elseif (Test-Path -LiteralPath $wgGui) {
+        $resolvedClient = 'WireGuard'
+    } else {
+        Write-Error 'Neither AmneziaWG (C:\Program Files\AmneziaWG\amneziawg.exe) nor WireGuard (C:\Program Files\WireGuard\wireguard.exe) is installed. Install AmneziaWG or WireGuard first, then re-run install.ps1.'
+        exit 2
+    }
+}
+if ($resolvedClient -eq 'AmneziaWG' -and (-not (Test-Path -LiteralPath $awgGui))) {
+    Write-Error 'AmneziaWG requested but C:\Program Files\AmneziaWG\amneziawg.exe was not found.'
+    exit 2
+}
+if ($resolvedClient -eq 'WireGuard' -and (-not (Test-Path -LiteralPath $wgGui))) {
+    Write-Error 'WireGuard requested but C:\Program Files\WireGuard\wireguard.exe was not found.'
+    exit 2
+}
+if ($hasAwgObfuscation -and ($resolvedClient -eq 'WireGuard')) {
+    Write-Error 'Config contains AmneziaWG obfuscation keys (Jc/S1/S2/H1..H4) which standard WireGuard cannot parse. Install AmneziaWG 3.x and use -TunnelClient AmneziaWG.'
+    exit 2
+}
+
+$tunnelGui = if ($resolvedClient -eq 'WireGuard') { $wgGui } else { $awgGui }
+$tunnelSvc = if ($resolvedClient -eq 'WireGuard') { 'WireGuardTunnel$' + $TunnelName } else { 'AmneziaWGTunnel$' + $TunnelName }
+
+Write-Output ('CLIENT_RESOLVED: ' + $resolvedClient + ' | Service=' + $tunnelSvc + ' | TargetDir=' + $GuardDir)
+
+if ($DryRun) {
+    Write-Output 'DRY_RUN_OK: Config and VPN client validated. Re-run without -DryRun as Administrator to install.'
+    exit 0
+}
+
+# 3. Create Admin-protected GuardDir & copy scripts + buttons + .conf
+if (-not (Test-Path -LiteralPath $GuardDir)) {
+    New-Item -ItemType Directory -Path $GuardDir -Force | Out-Null
+}
+$logDir = Join-Path $GuardDir 'logs'
+if (-not (Test-Path -LiteralPath $logDir)) {
+    New-Item -ItemType Directory -Path $logDir -Force | Out-Null
+}
+
+# Copy core PowerShell scripts from repo scripts\ folder
+$srcDir = $PSScriptRoot
+$coreScripts = @(
+    'VPNGuard-Common.ps1',
+    'firewall-policy.ps1',
+    'vpn-toggle.ps1',
+    'vpn-watchdog.ps1',
+    'register-tasks.ps1',
+    'rollback.ps1',
+    'ai-guard.ps1',
+    'apply-os-hygiene.ps1',
+    'test-zero-leak-pktmon.ps1'
+)
+foreach ($file in $coreScripts) {
+    $src = Join-Path $srcDir $file
+    if (Test-Path -LiteralPath $src) {
+        Copy-Item -LiteralPath $src -Destination (Join-Path $GuardDir $file) -Force
+    }
+}
+
+# Copy button .cmd wrappers into GuardDir (Admin-protected directory -> prevents EoP via Desktop .cmd edits)
+$btnDir = Join-Path $srcDir 'buttons'
+if (Test-Path -LiteralPath $btnDir) {
+    foreach ($cmd in @('vpn-on.cmd', 'vpn-off.cmd', 'vpn-rollback-emergency.cmd')) {
+        $srcCmd = Join-Path $btnDir $cmd
+        if (Test-Path -LiteralPath $srcCmd) {
+            $rawCmd = [System.IO.File]::ReadAllText($srcCmd)
+            $patchedCmd = $rawCmd.Replace('C:\ProgramData\VPN-Guard', $GuardDir)
+            [System.IO.File]::WriteAllText((Join-Path $GuardDir $cmd), $patchedCmd, (New-Object System.Text.UTF8Encoding $false))
+        }
+    }
+}
+
+# Copy .conf into GuardDir\<TunnelName>.conf and lock ACL strictly to SYSTEM + Administrators (locale-independent SIDs!)
+$dstConf = Join-Path $GuardDir ($TunnelName + '.conf')
+if ([System.IO.Path]::GetFullPath($ConfPath).ToLowerInvariant() -ne [System.IO.Path]::GetFullPath($dstConf).ToLowerInvariant()) {
+    Copy-Item -LiteralPath $ConfPath -Destination $dstConf -Force
+}
+& icacls.exe $dstConf /inheritance:r /grant:r "*S-1-5-18:(F)" "*S-1-5-32-544:(F)" | Out-Null
+if ($LASTEXITCODE -ne 0) {
+    Write-Warning 'icacls returned non-zero when locking .conf ACL; verify permissions manually.'
+}
+
+# Lock GuardDir so standard users can read/execute wrappers but ONLY SYSTEM & Administrators can modify scripts
+& icacls.exe $GuardDir /inheritance:r /grant:r "*S-1-5-18:(OI)(CI)(F)" "*S-1-5-32-544:(OI)(CI)(F)" "*S-1-5-32-545:(OI)(CI)(RX)" | Out-Null
+# Re-apply strict .conf ACL (no Users read!)
+& icacls.exe $dstConf /inheritance:r /grant:r "*S-1-5-18:(F)" "*S-1-5-32-544:(F)" | Out-Null
+
+# 4. Write config.psd1
+$cfgContent = @"
+@{
+    GuardDir             = '$GuardDir'
+    TunnelClient         = '$resolvedClient'
+    TunnelAdapter        = '$TunnelName'
+    TunnelService        = '$tunnelSvc'
+    TunnelIp             = '$parsedIp'
+    ExpectedLoc          = '$ExpectedLoc'
+    ExpectedColo         = ''
+    ExpectedExitIp       = '$ExpectedExitIp'
+    BlockedCountries     = @('BY', 'RU', 'CN', 'HK', 'MO', 'IR', 'KP', 'SY', 'CU')
+    BackupPiaEnabled     = `$false
+    BackupPiaRegion      = 'us-florida'
+    ExtraBlockedExePaths = @()
+}
+"@
+[System.IO.File]::WriteAllText((Join-Path $GuardDir 'config.psd1'), $cfgContent, (New-Object System.Text.UTF8Encoding $false))
+Write-Output ('CONFIG_WRITTEN: ' + (Join-Path $GuardDir 'config.psd1'))
+
+# Dot-source the installed common library
+. (Join-Path $GuardDir 'VPNGuard-Common.ps1')
+Invoke-EnsureOutboundAllow | Out-Null
+
+# 5. Install and start tunnel service (if not already installed)
+$existingSvc = Get-Service -Name $tunnelSvc -ErrorAction SilentlyContinue
+if ($null -eq $existingSvc) {
+    Write-Output ('INSTALLING_TUNNEL_SERVICE: ' + $tunnelSvc)
+    $p = Start-Process -FilePath $tunnelGui -ArgumentList ('/installtunnelservice "' + $dstConf + '"') -Wait -PassThru -WindowStyle Hidden
+    if ($p.ExitCode -ne 0) {
+        Write-Error ('Tunnel service installation failed with exit code ' + $p.ExitCode)
+        exit 1
+    }
+    Start-Sleep -Seconds 2
+} else {
+    Write-Output ('TUNNEL_SERVICE_EXISTS: ' + $tunnelSvc + ' (status=' + $existingSvc.Status + ')')
+    if ($existingSvc.Status -ne 'Running') {
+        Start-Service -Name $tunnelSvc -ErrorAction Stop
+    }
+}
+
+# Configure service recovery (auto-restart on crash)
+& sc.exe config $tunnelSvc start= auto | Out-Null
+& sc.exe failure $tunnelSvc reset= 86400 actions= restart/5000/restart/15000/restart/30000 | Out-Null
+
+# 6. Wait for live exit verification (loc == ExpectedLoc) BEFORE arming Kill Switch!
+Write-Output ('VERIFYING_EXIT: waiting up to 35s for loc=' + $ExpectedLoc + ' on TunnelIp=' + $parsedIp + ' ...')
+$deadline = (Get-Date).AddSeconds(35)
+$verified = $false
+$lastTrace = $null
+while ((Get-Date) -lt $deadline) {
+    if (Test-TunnelIpAssigned) {
+        $lastTrace = Get-CfTrace
+        if ($lastTrace.Loc -eq $ExpectedLoc) {
+            $verified = $true
+            break
+        }
+    }
+    Start-Sleep -Seconds 2
+}
+
+if (-not $verified) {
+    $pub = if ($null -ne $lastTrace) { Format-TracePublic $lastTrace } else { 'no-trace' }
+    Write-Warning ('EXIT_VERIFICATION_FAILED (' + $pub + ', expected loc=' + $ExpectedLoc + '). Stopping tunnel so Wi-Fi stays alive; Kill Switch was NOT armed.')
+    try { Stop-Service -Name $tunnelSvc -Force -ErrorAction SilentlyContinue } catch { }
+    exit 1
+}
+
+Write-Output ('EXIT_VERIFIED: ' + (Format-TracePublic $lastTrace))
+
+# 7. Arm phase4.ready, run ProbeSyntax, apply LockTunnel, enable tasks
+$readyPath = Join-Path $GuardDir 'phase4.ready'
+[System.IO.File]::WriteAllText($readyPath, ("armed " + (Get-Date -Format 'o') + " " + (Format-TracePublic $lastTrace) + "`r`n"), (New-Object System.Text.UTF8Encoding $false))
+Remove-ManualOffFlag
+Clear-DnsClientCache -ErrorAction SilentlyContinue
+
+Write-Output 'RUNNING: firewall-policy.ps1 -Action ProbeSyntax'
+& powershell.exe -NoProfile -ExecutionPolicy Bypass -File (Join-Path $GuardDir 'firewall-policy.ps1') -Action ProbeSyntax
+if ($LASTEXITCODE -ne 0) { throw 'ProbeSyntax failed' }
+
+Write-Output 'RUNNING: firewall-policy.ps1 -Action LockTunnel'
+& powershell.exe -NoProfile -ExecutionPolicy Bypass -File (Join-Path $GuardDir 'firewall-policy.ps1') -Action LockTunnel
+if ($LASTEXITCODE -ne 0) { throw 'LockTunnel failed' }
+
+if (-not $SkipTasks) {
+    Write-Output 'RUNNING: register-tasks.ps1 -Enable'
+    & powershell.exe -NoProfile -ExecutionPolicy Bypass -File (Join-Path $GuardDir 'register-tasks.ps1') -Enable
+    if ($LASTEXITCODE -ne 0) { throw 'register-tasks.ps1 -Enable failed' }
+}
+
+# 8. Create safe Desktop shortcuts pointing to Admin-protected C:\ProgramData\VPN-Guard\*.cmd
+if (-not $SkipShortcuts) {
+    $desktop = [Environment]::GetFolderPath('Desktop')
+    if (-not [string]::IsNullOrWhiteSpace($desktop) -and (Test-Path -LiteralPath $desktop)) {
+        $ws = New-Object -ComObject WScript.Shell
+        $shortcuts = @(
+            @{ Name = 'VPN ON.lnk'; Target = (Join-Path $GuardDir 'vpn-on.cmd'); Desc = 'Start AI VPN tunnel and verify exit country' },
+            @{ Name = 'VPN OFF (Direct IP + Kill AI).lnk'; Target = (Join-Path $GuardDir 'vpn-off.cmd'); Desc = 'Close AI+Chrome (locked) and restore direct Wi-Fi for local sites/Edge' },
+            @{ Name = 'VPN EMERGENCY ROLLBACK.lnk'; Target = (Join-Path $GuardDir 'vpn-rollback-emergency.cmd'); Desc = 'Safely remove VPN-Guard rules without touching Windows Firewall defaults' }
+        )
+        foreach ($sc in $shortcuts) {
+            if (Test-Path -LiteralPath $sc.Target) {
+                $lnk = $ws.CreateShortcut((Join-Path $desktop $sc.Name))
+                $lnk.TargetPath = $sc.Target
+                $lnk.WorkingDirectory = $GuardDir
+                $lnk.Description = $sc.Desc
+                $lnk.Save()
+            }
+        }
+        Write-Output ('SHORTCUTS_CREATED: ' + $desktop)
+    }
+}
+
+Write-GuardLog 'install.log' ('INSTALL_OK client=' + $resolvedClient + ' svc=' + $tunnelSvc + ' ip=' + $parsedIp + ' ' + (Format-TracePublic $lastTrace))
+Write-Output '=== INSTALL_COMPLETE_OK ==='
+Write-Output 'Next recommended steps:'
+Write-Output ('  1. OS Hygiene:   powershell.exe -NoProfile -ExecutionPolicy Bypass -File "' + (Join-Path $GuardDir 'apply-os-hygiene.ps1') + '" -All -Timezone "Eastern Standard Time" -GeoId 244')
+Write-Output ('  2. Zero-Leak:    powershell.exe -NoProfile -ExecutionPolicy Bypass -File "' + (Join-Path $GuardDir 'test-zero-leak-pktmon.ps1') + '"')
+Write-Output '  3. Browser check: follow docs\MANUAL-VERIFICATION-GUIDE-RU.md BEFORE opening Claude/ChatGPT.'
