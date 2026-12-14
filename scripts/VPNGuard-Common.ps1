@@ -1,0 +1,939 @@
+# VPN-Guard v2 common library. Dot-sourcing defines functions only.
+# It does not change the firewall, hosts, services, or flags.
+# Never set DefaultOutboundAction to Block. Never import a firewall policy.
+# Never pin a VPN endpoint in hosts. Never call installtunnelservice.
+
+$script:GuardDir = 'C:\ProgramData\VPN-Guard'
+$script:LogDir = Join-Path $script:GuardDir 'logs'
+$script:TunnelService = 'AmneziaWGTunnel$wg-tunnel'
+$script:TunnelIp = '10.99.0.2'
+$script:ConfPath = Join-Path $script:GuardDir 'wg-tunnel.conf'
+if (Test-Path -LiteralPath $script:ConfPath) {
+    foreach ($__line in [System.IO.File]::ReadAllLines($script:ConfPath)) {
+        if ($__line -match '^\s*Address\s*=\s*(\d{1,3}(?:\.\d{1,3}){3})(?:/\d+)?') {
+            $script:TunnelIp = $Matches[1]
+            break
+        }
+    }
+}
+$script:ExpectedExitIp = '203.0.113.10'
+$script:AwgExe = 'C:\Program Files\AmneziaWG\amneziawg.exe'
+$script:AwgCli = 'C:\Program Files\AmneziaWG\awg.exe'
+$script:Piactl = 'C:\Program Files\Private Internet Access\piactl.exe'
+$script:GuardVersion = 'v2-2026-12-14-final-safe'
+$script:V6BlockPrefixes = @('2000::/3', 'fc00::/7', 'fe80::/10', '::ffff:0:0/96', '64:ff9b::/96', '100::/64')
+
+function Write-GuardLog {
+    param(
+        [Parameter(Mandatory = $true)][string]$FileName,
+        [Parameter(Mandatory = $true)][string]$Message
+    )
+    $allowed = @('vpn-watchdog.log', 'vpn-toggle.log', 'ai-guard.log')
+    if ($allowed -notcontains $FileName) {
+        throw ('log file is not allowed: ' + $FileName)
+    }
+    if (-not (Test-Path -LiteralPath $script:LogDir)) {
+        New-Item -ItemType Directory -Path $script:LogDir -Force | Out-Null
+    }
+    $path = Join-Path $script:LogDir $FileName
+    $line = (Get-Date -Format 'yyyy-MM-dd HH:mm:ss') + ' ' + $Message
+    $utf8 = New-Object System.Text.UTF8Encoding $false
+    [System.IO.File]::AppendAllText($path, $line + "`r`n", $utf8)
+}
+
+function Test-TunnelServicePresent {
+    $svc = Get-Service -Name $script:TunnelService -ErrorAction SilentlyContinue
+    return ($null -ne $svc)
+}
+
+function Test-Phase4ReadyFile {
+    return Test-Path -LiteralPath (Join-Path $script:GuardDir 'phase4.ready')
+}
+
+function Test-GuardArmed {
+    # Both are required. A service without a verified exit, or a ready file
+    # without a service, must not stop PIA or kill AI processes.
+    return ((Test-TunnelServicePresent) -and (Test-Phase4ReadyFile))
+}
+
+function Test-ManualOffFlag {
+    return Test-Path -LiteralPath (Join-Path $script:GuardDir 'manual_off.flag')
+}
+
+function Set-ManualOffFlag {
+    $path = Join-Path $script:GuardDir 'manual_off.flag'
+    $utf8 = New-Object System.Text.UTF8Encoding $false
+    [System.IO.File]::WriteAllText($path, "manual_off`r`n", $utf8)
+}
+
+function Remove-ManualOffFlag {
+    $path = Join-Path $script:GuardDir 'manual_off.flag'
+    if (Test-Path -LiteralPath $path) {
+        Remove-Item -LiteralPath $path -Force
+    }
+}
+
+function Enter-GuardMutex {
+    param([int]$TimeoutMs = 120000)
+    $security = New-Object System.Security.AccessControl.MutexSecurity
+    foreach ($sid in @('S-1-5-18', 'S-1-5-32-544')) {
+        $id = New-Object System.Security.Principal.SecurityIdentifier $sid
+        $rule = New-Object System.Security.AccessControl.MutexAccessRule(
+            $id,
+            [System.Security.AccessControl.MutexRights]::FullControl,
+            [System.Security.AccessControl.AccessControlType]::Allow)
+        $security.AddAccessRule($rule) | Out-Null
+    }
+    $createdNew = $false
+    $mutex = $null
+    try {
+        # Four-argument constructor exists on Windows PowerShell 5.1.
+        # PowerShell 7 has no MutexSecurity overload. Tasks and buttons use 5.1.
+        $mutex = New-Object System.Threading.Mutex($false, 'Global\VPNGuardLock', [ref]$createdNew, $security)
+    } catch {
+        $mutex = New-Object System.Threading.Mutex($false, 'Global\VPNGuardLock')
+        $setAcl = $mutex.GetType().GetMethod('SetAccessControl')
+        if ($null -ne $setAcl) {
+            $setAcl.Invoke($mutex, @($security)) | Out-Null
+        }
+    }
+    $owned = $false
+    try {
+        $owned = $mutex.WaitOne($TimeoutMs)
+    } catch [System.Threading.AbandonedMutexException] {
+        $owned = $true
+    }
+    if (-not $owned) {
+        $mutex.Dispose()
+        return $null
+    }
+    return $mutex
+}
+
+function Exit-GuardMutex {
+    param($Mutex)
+    if ($null -eq $Mutex) { return }
+    try { $Mutex.ReleaseMutex() | Out-Null } catch { }
+    try { $Mutex.Dispose() } catch { }
+}
+
+function Convert-IpToU32 {
+    param([Parameter(Mandatory = $true)][string]$Ip)
+    $parsed = [System.Net.IPAddress]::Parse($Ip)
+    $bytes = $parsed.GetAddressBytes()
+    if ($bytes.Length -ne 4) { throw ('not ipv4: ' + $Ip) }
+    $value = [uint64]$bytes[0] * 16777216 + [uint64]$bytes[1] * 65536 + [uint64]$bytes[2] * 256 + [uint64]$bytes[3]
+    return [uint32]$value
+}
+
+function Convert-U32ToIp {
+    param([Parameter(Mandatory = $true)][uint32]$Value)
+    $left = [uint64]$Value
+    $b1 = [byte][math]::Floor($left / 16777216)
+    $left = $left % 16777216
+    $b2 = [byte][math]::Floor($left / 65536)
+    $left = $left % 65536
+    $b3 = [byte][math]::Floor($left / 256)
+    $b4 = [byte]($left % 256)
+    return ($b1.ToString() + '.' + $b2.ToString() + '.' + $b3.ToString() + '.' + $b4.ToString())
+}
+
+function Get-TrailingZeroCount {
+    param([uint32]$Value)
+    if ($Value -eq 0) { return 32 }
+    $count = 0
+    $current = [uint64]$Value
+    while (($current % 2) -eq 0) {
+        $current = [uint64]($current / 2)
+        $count++
+        if ($count -ge 32) { break }
+    }
+    return $count
+}
+
+function Get-FloorLog2 {
+    param([uint64]$Value)
+    if ($Value -le 1) { return 0 }
+    # Doubling, not halving. PowerShell '/' returns a double, and the cast
+    # back to uint64 rounds. That made floor(log2(2031670)) return 21 and
+    # emitted 10.0.0.0/11, which runs past 10.99.0.1.
+    $count = 0
+    $probe = [decimal]1
+    $limit = [decimal]$Value
+    while ($count -lt 63) {
+        $next = $probe * 2
+        if ($next -gt $limit) { break }
+        $probe = $next
+        $count++
+    }
+    return $count
+}
+
+function Convert-RangeToCidr {
+    param([uint32]$Start, [uint32]$End)
+    $list = New-Object System.Collections.Generic.List[string]
+    $cursor = [uint64]$Start
+    $endValue = [uint64]$End
+    while ($cursor -le $endValue) {
+        $zeros = Get-TrailingZeroCount ([uint32]$cursor)
+        $remain = ($endValue - $cursor) + 1
+        $spanBits = Get-FloorLog2 $remain
+        $hostBits = $zeros
+        if ($spanBits -lt $hostBits) { $hostBits = $spanBits }
+        $prefix = 32 - $hostBits
+        $list.Add((Convert-U32ToIp ([uint32]$cursor)) + '/' + $prefix.ToString()) | Out-Null
+        $step = [uint64]([math]::Pow(2, $hostBits))
+        $cursor = $cursor + $step
+        if ($cursor -gt 4294967295) { break }
+    }
+    return @($list)
+}
+
+function Get-V4BlockRanges {
+    param([Parameter(Mandatory = $true)][string]$AllowIp)
+    $allow = [uint64](Convert-IpToU32 $AllowIp)
+    $loopStart = [uint64](Convert-IpToU32 '127.0.0.0')
+    $loopEnd = [uint64](Convert-IpToU32 '127.255.255.255')
+    if (($allow -ge $loopStart) -and ($allow -le $loopEnd)) {
+        throw 'allow IP is inside 127.0.0.0/8'
+    }
+    $intervals = New-Object System.Collections.Generic.List[object]
+    $intervals.Add(@($allow, $allow)) | Out-Null
+    $intervals.Add(@($loopStart, $loopEnd)) | Out-Null
+    $sorted = @($intervals | Sort-Object { $_[0] })
+    $merged = New-Object System.Collections.Generic.List[object]
+    foreach ($interval in $sorted) {
+        if ($merged.Count -eq 0) {
+            $merged.Add($interval) | Out-Null
+            continue
+        }
+        $last = $merged[$merged.Count - 1]
+        if ($interval[0] -le ($last[1] + 1)) {
+            $high = $last[1]
+            if ($interval[1] -gt $high) { $high = $interval[1] }
+            $merged[$merged.Count - 1] = @($last[0], $high)
+        } else {
+            $merged.Add($interval) | Out-Null
+        }
+    }
+    $ranges = New-Object System.Collections.Generic.List[string]
+    $cursor = [uint64]0
+    $max = [uint64]4294967295
+    foreach ($interval in $merged) {
+        if ($cursor -lt $interval[0]) {
+            $end = $interval[0] - 1
+            $ranges.Add((Convert-U32ToIp ([uint32]$cursor)) + '-' + (Convert-U32ToIp ([uint32]$end))) | Out-Null
+        }
+        if ($interval[1] -ge $max) {
+            $cursor = $max + 1
+            break
+        }
+        $cursor = $interval[1] + 1
+    }
+    if ($cursor -le $max) {
+        $ranges.Add((Convert-U32ToIp ([uint32]$cursor)) + '-' + (Convert-U32ToIp ([uint32]$max))) | Out-Null
+    }
+    return @($ranges)
+}
+
+function Get-V4BlockCidrs {
+    param([Parameter(Mandatory = $true)][string]$AllowIp)
+    $all = New-Object System.Collections.Generic.List[string]
+    foreach ($range in @(Get-V4BlockRanges -AllowIp $AllowIp)) {
+        $pair = $range.Split('-')
+        foreach ($cidr in @(Convert-RangeToCidr (Convert-IpToU32 $pair[0]) (Convert-IpToU32 $pair[1]))) {
+            $all.Add($cidr) | Out-Null
+        }
+    }
+    return @($all)
+}
+
+function Test-IpInCidrList {
+    param([string]$Ip, [string[]]$Cidrs)
+    $value = [uint64](Convert-IpToU32 $Ip)
+    foreach ($cidr in $Cidrs) {
+        $parts = $cidr.Split('/')
+        $base = [uint64](Convert-IpToU32 $parts[0])
+        $hostBits = 32 - [int]$parts[1]
+        $size = [uint64]([math]::Pow(2, $hostBits))
+        if (($value -ge $base) -and ($value -lt ($base + $size))) { return $true }
+    }
+    return $false
+}
+
+function Test-CidrExactCover {
+    param([string]$StartIp, [string]$EndIp, [string[]]$Cidrs)
+    $start = [uint64](Convert-IpToU32 $StartIp)
+    $end = [uint64](Convert-IpToU32 $EndIp)
+    $cursor = $start
+    foreach ($cidr in $Cidrs) {
+        $parts = $cidr.Split('/')
+        $base = [uint64](Convert-IpToU32 $parts[0])
+        $hostBits = 32 - [int]$parts[1]
+        $size = [uint64]([math]::Pow(2, $hostBits))
+        if ($size -eq 0) { throw ('zero size ' + $cidr) }
+        if (($base % $size) -ne 0) { throw ('unaligned ' + $cidr) }
+        if ($base -ne $cursor) { throw ('gap or overlap before ' + $cidr) }
+        $blockEnd = ($base + $size) - 1
+        if ($blockEnd -gt $end) { throw ('cidr exceeds range ' + $cidr) }
+        $cursor = $blockEnd + 1
+    }
+    if ($cursor -ne ($end + 1)) { throw ('cover ended early for ' + $StartIp) }
+}
+
+function Test-IPv6InPrefix {
+    param([string]$IpText, [string]$Cidr)
+    $parts = $Cidr.Split('/')
+    $prefixLen = [int]$parts[1]
+    $ip = [System.Net.IPAddress]::Parse($IpText)
+    $net = [System.Net.IPAddress]::Parse($parts[0])
+    $ipBytes = $ip.GetAddressBytes()
+    $netBytes = $net.GetAddressBytes()
+    if (($ipBytes.Length -ne 16) -or ($netBytes.Length -ne 16)) { return $false }
+    $full = [int][math]::Floor($prefixLen / 8)
+    for ($i = 0; $i -lt $full; $i++) {
+        if ($ipBytes[$i] -ne $netBytes[$i]) { return $false }
+    }
+    $rem = $prefixLen % 8
+    if ($rem -gt 0) {
+        $mask = [byte](256 - [math]::Pow(2, (8 - $rem)))
+        if (($ipBytes[$full] -band $mask) -ne ($netBytes[$full] -band $mask)) { return $false }
+    }
+    return $true
+}
+
+function Test-GuardAddressMath {
+    if ((Get-FloorLog2 1) -ne 0) { throw 'floor log2 1' }
+    if ((Get-FloorLog2 2) -ne 1) { throw 'floor log2 2' }
+    if ((Get-FloorLog2 3) -ne 1) { throw 'floor log2 3' }
+    if ((Get-FloorLog2 1048576) -ne 20) { throw 'floor log2 2^20' }
+    if ((Get-FloorLog2 2031670) -ne 20) { throw 'floor log2 2031670' }
+    if ((Get-FloorLog2 2097151) -ne 20) { throw 'floor log2 2^21-1' }
+    if ((Get-FloorLog2 2097152) -ne 21) { throw 'floor log2 2^21' }
+    $ranges = @(Get-V4BlockRanges -AllowIp $script:TunnelIp)
+    $expect = @(
+        '0.0.0.0-10.99.0.1',
+        '10.99.0.3-126.255.255.255',
+        '128.0.0.0-255.255.255.255'
+    )
+    if ($ranges.Count -ne 3) { throw ('range count ' + $ranges.Count) }
+    for ($i = 0; $i -lt 3; $i++) {
+        if ($ranges[$i] -ne $expect[$i]) { throw ('range mismatch ' + $ranges[$i]) }
+    }
+    $all = New-Object System.Collections.Generic.List[string]
+    foreach ($range in $ranges) {
+        $pair = $range.Split('-')
+        $cidrs = @(Convert-RangeToCidr (Convert-IpToU32 $pair[0]) (Convert-IpToU32 $pair[1]))
+        Test-CidrExactCover $pair[0] $pair[1] $cidrs
+        foreach ($cidr in $cidrs) { $all.Add($cidr) | Out-Null }
+    }
+    $blocked = @('0.0.0.0', '10.99.0.1', '10.99.0.3', '126.255.255.255', '128.0.0.0', '192.168.1.10', '8.8.8.8', '255.255.255.255', '172.16.0.1')
+    $open = @($script:TunnelIp, '127.0.0.0', '127.0.0.1', '127.255.255.255')
+    foreach ($ip in $blocked) {
+        if (-not (Test-IpInCidrList $ip @($all))) { throw ('expected covered ' + $ip) }
+    }
+    foreach ($ip in $open) {
+        if (Test-IpInCidrList $ip @($all)) { throw ('expected excluded ' + $ip) }
+    }
+    foreach ($prefix in $script:V6BlockPrefixes) {
+        if (Test-IPv6InPrefix '::1' $prefix) { throw ('::1 is inside ' + $prefix) }
+    }
+    # Documented Phase 5 hole: IPv4-mapped IPv6 is outside the three prefixes.
+    if (Test-IPv6InPrefix '::ffff:192.0.2.1' '2000::/3') { throw 'mapped ipv6 unexpectedly matched 2000::/3' }
+    if (Test-IPv6InPrefix '::ffff:192.0.2.1' 'fc00::/7') { throw 'mapped ipv6 unexpectedly matched fc00::/7' }
+    if (Test-IPv6InPrefix '::ffff:192.0.2.1' 'fe80::/10') { throw 'mapped ipv6 unexpectedly matched fe80::/10' }
+    return $true
+}
+
+function Get-PathHash12 {
+    param([string]$Path)
+    $sha = [System.Security.Cryptography.SHA256]::Create()
+    try {
+        $bytes = [System.Text.Encoding]::UTF8.GetBytes($Path.Trim().ToLowerInvariant())
+        $hash = $sha.ComputeHash($bytes)
+    } finally {
+        $sha.Dispose()
+    }
+    $hex = ([System.BitConverter]::ToString($hash)).Replace('-', '').ToLowerInvariant()
+    return $hex.Substring(0, 12)
+}
+
+function Invoke-DirCapture {
+    param([string]$Root, [string]$Leaf)
+    $result = New-Object System.Collections.Generic.List[string]
+    if ([string]::IsNullOrWhiteSpace($Root)) { return @() }
+    if (-not (Test-Path -LiteralPath $Root)) { return @() }
+    $pattern = Join-Path $Root $Leaf
+    $psi = New-Object System.Diagnostics.ProcessStartInfo
+    $psi.FileName = 'cmd.exe'
+    $psi.Arguments = '/d /c dir /s /b /a-d "' + $pattern + '" 2>nul'
+    $psi.RedirectStandardOutput = $true
+    $psi.RedirectStandardError = $true
+    $psi.UseShellExecute = $false
+    $psi.CreateNoWindow = $true
+    $proc = New-Object System.Diagnostics.Process
+    $proc.StartInfo = $psi
+    [void]$proc.Start()
+    $stdout = $proc.StandardOutput.ReadToEnd()
+    [void]$proc.WaitForExit()
+    foreach ($line in ($stdout -split "`r?`n")) {
+        $trim = $line.Trim()
+        if ($trim.Length -gt 0) { $result.Add($trim) | Out-Null }
+    }
+    return @($result)
+}
+
+function Get-AiExeTargets {
+    $found = New-Object System.Collections.Generic.List[string]
+    $seen = @{}
+    $deny = @('amneziawg.exe', 'awg.exe', 'piactl.exe', 'msedge.exe', 'powershell.exe', 'pwsh.exe', 'cmd.exe', 'curl.exe', 'conhost.exe')
+    $names = @(
+        'chrome.exe', 'chrome-native-host.exe', 'claude.exe', 'codex.exe',
+        'opencode.exe', 'opencode-cli.exe', 'opencode-pty.exe', 'antigravity.exe',
+        'agy.exe', 'grok.exe', 'node.exe', 'python.exe', 'pythonw.exe',
+        'uv.exe', 'uvx.exe', 'scrapling.exe', 'google-ads-mcp.exe', 'analytics-mcp.exe',
+        'duckduckgo-mcp-server.exe', 'wikipedia-mcp.exe', 'cursor.exe', 'windsurf.exe',
+        'chatgpt.exe', 'gemini.exe'
+    )
+    function Add-Target {
+        param([string]$Candidate, [switch]$AnyLeaf)
+        if ([string]::IsNullOrWhiteSpace($Candidate)) { return }
+        if (-not (Test-Path -LiteralPath $Candidate)) { return }
+        $item = Get-Item -LiteralPath $Candidate -ErrorAction SilentlyContinue
+        if ($null -eq $item -or $item.PSIsContainer) { return }
+        $full = $item.FullName
+        $low = $full.ToLowerInvariant()
+        if ($seen.ContainsKey($low)) { return }
+        if ($low -match '\\windows\\system32\\|\\windows\\syswow64\\|\\windows\\winsxs\\|\\node_modules\\|\\site-packages\\|\\private internet access\\|\\amneziawg\\') { return }
+        $leaf = $item.Name.ToLowerInvariant()
+        if ($deny -contains $leaf) { return }
+        $named = $AnyLeaf -or ($names -contains $leaf) -or ($leaf -like 'language_server*.exe')
+        if (-not $named) { return }
+        if ($leaf -like 'language_server*.exe') {
+            if ($low -notmatch 'antigravity') { return }
+        }
+        $seen[$low] = $true
+        $found.Add($full) | Out-Null
+    }
+    $literals = @(
+        (Join-Path $env:ProgramFiles 'Google\Chrome\Application\chrome.exe'),
+        (Join-Path $env:ProgramFiles 'nodejs\node.exe'),
+        (Join-Path $env:LOCALAPPDATA 'Programs\Python\Python312\python.exe'),
+        (Join-Path $env:LOCALAPPDATA 'Programs\Python\Python312\pythonw.exe'),
+        '%USERPROFILE%\\Tools\scrapling-venv\Scripts\python.exe',
+        '%USERPROFILE%\\Tools\scrapling-venv\Scripts\pythonw.exe',
+        '<CUSTOM_NODE_DIR>\node.exe',
+        '%USERPROFILE%\\.local\bin\uv.exe',
+        
+        '%USERPROFILE%\\AppData\Local\agy\bin\agy.exe'
+    )
+    foreach ($literal in $literals) { Add-Target $literal }
+    $roots = @(
+        (Join-Path $env:ProgramFiles 'Google\Chrome'),
+        (Join-Path $env:ProgramFiles 'nodejs'),
+        (Join-Path $env:LOCALAPPDATA 'Programs'),
+        (Join-Path $env:LOCALAPPDATA 'ms-playwright'),
+        (Join-Path $env:LOCALAPPDATA 'cloakbrowser'),
+        (Join-Path $env:APPDATA 'uv'),
+        (Join-Path $env:APPDATA 'npm'),
+        '%USERPROFILE%\\Tools',
+        
+        (Join-Path $env:LOCALAPPDATA 'AnthropicClaude'),
+        (Join-Path $env:LOCALAPPDATA 'claude-cli'),
+        (Join-Path $env:LOCALAPPDATA 'OpenAI'),
+        (Join-Path $env:LOCALAPPDATA 'Cursor'),
+        (Join-Path $env:LOCALAPPDATA 'Windsurf'),
+        (Join-Path $env:LOCALAPPDATA 'Programs\cursor'),
+        (Join-Path $env:LOCALAPPDATA 'Microsoft\WinGet\Packages'),
+        (Join-Path $env:LOCALAPPDATA 'Microsoft\WindowsApps')
+    )
+    foreach ($root in $roots) {
+        foreach ($hit in @(Invoke-DirCapture -Root $root -Leaf '*.exe')) { Add-Target $hit }
+    }
+    $uvTools = Join-Path $env:APPDATA 'uv\tools'
+    foreach ($hit in @(Invoke-DirCapture -Root $uvTools -Leaf '*.exe')) {
+        if ($hit.ToLowerInvariant() -match '\\scripts\\') { Add-Target $hit -AnyLeaf }
+    }
+    foreach ($hit in @(Invoke-DirCapture -Root 'C:\Program Files\WindowsApps' -Leaf 'claude.exe')) { Add-Target $hit }
+    foreach ($hit in @(Invoke-DirCapture -Root 'C:\Program Files\WindowsApps' -Leaf 'chrome-native-host.exe')) { Add-Target $hit }
+    foreach ($hit in @(Invoke-DirCapture -Root (Join-Path $env:LOCALAPPDATA 'Programs') -Leaf 'language_server*.exe')) { Add-Target $hit }
+    foreach ($hit in @(Invoke-DirCapture -Root (Join-Path $env:LOCALAPPDATA 'AnthropicClaude') -Leaf 'language_server*.exe')) { Add-Target $hit }
+    $procs = Get-CimInstance -ClassName Win32_Process -ErrorAction SilentlyContinue
+    foreach ($proc in @($procs)) {
+        if ([string]::IsNullOrWhiteSpace($proc.ExecutablePath)) { continue }
+        $leaf = [System.IO.Path]::GetFileName($proc.ExecutablePath).ToLowerInvariant()
+        if ($names -contains $leaf) { Add-Target $proc.ExecutablePath }
+        if ($leaf -like 'language_server*.exe') { Add-Target $proc.ExecutablePath }
+    }
+    # P0-hardening additions (fast, targeted, no reparse-point recursion):
+    $p0Literals = @(
+        (Join-Path $env:USERPROFILE '.local\bin\claude.exe'),
+        (Join-Path $env:APPDATA 'npm\node_modules\@opencode\cli\bin\opencode.exe'),
+        (Join-Path $env:USERPROFILE '.grok\bin\grok.exe')
+    )
+    foreach ($p0l in $p0Literals) {
+        if (Test-Path -LiteralPath $p0l) {
+            if (-not $seen.ContainsKey($p0l.ToLowerInvariant())) {
+                $seen[$p0l.ToLowerInvariant()] = $true
+                $found.Add($p0l) | Out-Null
+            }
+        }
+    }
+    # Shallow scan of .local\bin and targeted scan of .cloakbrowser + MSIX Codex/Claude packages
+    $localBin = Join-Path $env:USERPROFILE '.local\bin'
+    if (Test-Path -LiteralPath $localBin) {
+        Get-ChildItem -LiteralPath $localBin -Filter '*.exe' -File -ErrorAction SilentlyContinue | ForEach-Object {
+            $lk = $_.FullName.ToLowerInvariant()
+            if (-not $seen.ContainsKey($lk)) { $seen[$lk] = $true; $found.Add($_.FullName) | Out-Null }
+        }
+    }
+    $cloakRoot = Join-Path $env:USERPROFILE '.cloakbrowser'
+    if (Test-Path -LiteralPath $cloakRoot) {
+        Get-ChildItem -LiteralPath $cloakRoot -Directory -ErrorAction SilentlyContinue | ForEach-Object {
+            Get-ChildItem -LiteralPath $_.FullName -Filter '*.exe' -File -ErrorAction SilentlyContinue | ForEach-Object {
+                $lk = $_.FullName.ToLowerInvariant()
+                if (-not $seen.ContainsKey($lk)) { $seen[$lk] = $true; $found.Add($_.FullName) | Out-Null }
+            }
+        }
+    }
+    foreach ($pkgGlob in @('C:\Program Files\WindowsApps\OpenAI.Codex_*', 'C:\Program Files\WindowsApps\Claude_*')) {
+        Get-Item -Path $pkgGlob -ErrorAction SilentlyContinue | ForEach-Object {
+            Get-ChildItem -LiteralPath $_.FullName -Recurse -Depth 3 -Filter '*.exe' -File -ErrorAction SilentlyContinue | ForEach-Object {
+                $lk = $_.FullName.ToLowerInvariant()
+                if (-not $seen.ContainsKey($lk)) { $seen[$lk] = $true; $found.Add($_.FullName) | Out-Null }
+            }
+        }
+    }
+    return @($found)
+}
+
+function Get-OutboundSnapshot {
+    $parts = New-Object System.Collections.Generic.List[string]
+    foreach ($name in @('Domain', 'Private', 'Public')) {
+        $profile = Get-NetFirewallProfile -Name $name
+        $parts.Add($name + '=' + [string]$profile.Enabled + '/' + [string]$profile.DefaultInboundAction + '/' + [string]$profile.DefaultOutboundAction) | Out-Null
+    }
+    return ($parts -join ',')
+}
+
+function Invoke-EnsureOutboundAllow {
+    $changed = New-Object System.Collections.Generic.List[string]
+    foreach ($name in @('Domain', 'Private', 'Public')) {
+        $profile = Get-NetFirewallProfile -Name $name
+        if ([string]$profile.DefaultOutboundAction -eq 'Block') {
+            Set-NetFirewallProfile -Name $name -DefaultOutboundAction Allow -DefaultInboundAction Block -Enabled True -ErrorAction Stop
+            $changed.Add($name) | Out-Null
+        }
+    }
+    if ($changed.Count -eq 0) { return 'OUTBOUND_UNCHANGED' }
+    return ('OUTBOUND_CORRECTED_TO_ALLOW ' + ($changed -join ','))
+}
+
+function Get-GuardRuleNames {
+    $rules = @(Get-NetFirewallRule -ErrorAction SilentlyContinue | Where-Object {
+            ($_.Name -like 'VPN-Guard-*') -or ($_.DisplayName -like 'VPN-Guard-*') -or ($_.Group -like 'VPN-Guard-*')
+        })
+    return $rules
+}
+
+function Invoke-RemoveGuardRules {
+    $rules = @(Get-GuardRuleNames)
+    foreach ($rule in $rules) {
+        Remove-NetFirewallRule -Name $rule.Name -ErrorAction SilentlyContinue
+    }
+    return $rules.Count
+}
+
+function Add-AiBlockRule {
+    param(
+        [string]$Name,
+        [string]$Program,
+        [string[]]$LocalAddresses
+    )
+    $existing = Get-NetFirewallRule -Name $Name -ErrorAction SilentlyContinue
+    if ($null -ne $existing) {
+        Remove-NetFirewallRule -Name $Name -ErrorAction Stop
+    }
+    $desc = 'path=' + $Program
+    if ($desc.Length -gt 900) { $desc = $desc.Substring(0, 900) }
+    New-NetFirewallRule -Name $Name -DisplayName $Name -Group 'VPN-Guard-AIBlock' -Direction Outbound -Action Block -Profile Any -Program $Program -LocalAddress $LocalAddresses -Description $desc -Enabled True -ErrorAction Stop | Out-Null
+}
+
+function Invoke-ApplyAiBlock {
+    param(
+        [Parameter(Mandatory = $true)][string]$AllowIp,
+        [Parameter(Mandatory = $true)][string]$Mode,
+        [switch]$SetupLatch
+    )
+    # SetupLatch is only for the PIA-exception step before Amnezia exists.
+    # LockAWG does not pass it, so phase 4 stays latched.
+    if ((-not $SetupLatch) -and (-not (Test-GuardArmed))) {
+        throw 'REFUSED: phase 4 is not armed'
+    }
+    if ($Mode -eq 'ranges') {
+        $v4 = @(Get-V4BlockRanges -AllowIp $AllowIp)
+    } elseif ($Mode -eq 'cidr') {
+        $v4 = @(Get-V4BlockCidrs -AllowIp $AllowIp)
+    } else {
+        throw ('unknown address mode ' + $Mode)
+    }
+    $targets = @(Get-AiExeTargets)
+    if ($targets.Count -eq 0) { throw 'no AI executables found; refusing to publish an empty block set' }
+    $keep = @{}
+    $used = @{}
+    foreach ($target in $targets) {
+        $hash = Get-PathHash12 $target
+        $base = $hash
+        $n = 2
+        while ($used.ContainsKey($hash)) {
+            $hash = $base.Substring(0, 8) + $n.ToString('x4')
+            $n++
+        }
+        $used[$hash] = $true
+        $v4Name = 'VPN-Guard-AIBlock-v4-' + $hash
+        $v6Name = 'VPN-Guard-AIBlock-v6-' + $hash
+        Add-AiBlockRule -Name $v4Name -Program $target -LocalAddresses $v4
+        Add-AiBlockRule -Name $v6Name -Program $target -LocalAddresses $script:V6BlockPrefixes
+        $keep[$v4Name] = $true
+        $keep[$v6Name] = $true
+    }
+    $stale = 0
+    foreach ($rule in @(Get-GuardRuleNames)) {
+        if (-not $keep.ContainsKey($rule.Name)) {
+            Remove-NetFirewallRule -Name $rule.Name -ErrorAction SilentlyContinue
+            $stale++
+        }
+    }
+    return ('APPLIED targets=' + $targets.Count + ' rules=' + $keep.Count + ' stale_removed=' + $stale + ' mode=' + $Mode)
+}
+
+function Get-AddressMode {
+    $path = Join-Path $script:GuardDir 'range-syntax.ok'
+    if (Test-Path -LiteralPath $path) {
+        $text = [System.IO.File]::ReadAllText($path).Trim().ToLowerInvariant()
+        if ($text -eq 'ranges' -or $text -eq 'cidr') { return $text }
+    }
+    return 'cidr'
+}
+
+function Invoke-LockAwgRules {
+    $mode = Get-AddressMode
+    return (Invoke-ApplyAiBlock -AllowIp $script:TunnelIp -Mode $mode)
+}
+
+function Get-Wgpia0Ipv4 {
+    $adapter = Get-NetAdapter -Name 'wgpia0' -ErrorAction SilentlyContinue
+    if ($null -eq $adapter) { return $null }
+    if ([string]$adapter.Status -ne 'Up') { return $null }
+    $ips = @(Get-NetIPAddress -InterfaceAlias 'wgpia0' -AddressFamily IPv4 -ErrorAction SilentlyContinue)
+    foreach ($ip in $ips) {
+        if (-not [string]::IsNullOrWhiteSpace($ip.IPAddress)) { return [string]$ip.IPAddress }
+    }
+    return $null
+}
+
+function Get-CfTrace {
+    # --noproxy * and -4 keep this trace off the loopback door and off IPv6.
+    # Ip stays inside this object for the Residential ISP kind test. Callers print Format-TracePublic.
+    $curl = Join-Path $env:SystemRoot 'System32\curl.exe'
+    $psi = New-Object System.Diagnostics.ProcessStartInfo
+    $psi.FileName = $curl
+    $psi.Arguments = '--noproxy * -4 --max-time 20 -sS https://www.cloudflare.com/cdn-cgi/trace'
+    $psi.RedirectStandardOutput = $true
+    $psi.RedirectStandardError = $true
+    $psi.UseShellExecute = $false
+    $psi.CreateNoWindow = $true
+    foreach ($name in @('http_proxy', 'https_proxy', 'HTTP_PROXY', 'HTTPS_PROXY', 'ALL_PROXY', 'all_proxy')) {
+        if ($psi.EnvironmentVariables.ContainsKey($name)) {
+            [void]$psi.EnvironmentVariables.Remove($name)
+        }
+    }
+    $proc = New-Object System.Diagnostics.Process
+    $proc.StartInfo = $psi
+    [void]$proc.Start()
+    $stdout = $proc.StandardOutput.ReadToEnd()
+    $null = $proc.StandardError.ReadToEnd()
+    [void]$proc.WaitForExit()
+    $loc = ''
+    $colo = ''
+    $ip = ''
+    foreach ($line in ($stdout -split "`r?`n")) {
+        $trim = $line.Trim()
+        if ($trim -match '^loc=(.*)$') { $loc = $Matches[1].Trim() }
+        elseif ($trim -match '^colo=(.*)$') { $colo = $Matches[1].Trim() }
+        elseif ($trim -match '^ip=(.*)$') { $ip = $Matches[1].Trim() }
+    }
+    $kind = 'OTHER'
+    if ($loc -eq 'BY') { $kind = 'BY_DIRECT' }
+    elseif (($ip -eq $script:ExpectedExitIp) -and ($loc -eq 'US')) { $kind = 'TARGET_US_EXIT' }
+    return @{ Loc = $loc; Colo = $colo; Kind = $kind; Ip = $ip }
+}
+
+function Format-TracePublic {
+    param($Trace)
+    return ('loc=' + [string]$Trace.Loc + ' colo=' + [string]$Trace.Colo + ' kind=' + [string]$Trace.Kind)
+}
+
+function Test-TunnelIpAssigned {
+    $ips = @(Get-NetIPAddress -AddressFamily IPv4 -ErrorAction SilentlyContinue)
+    foreach ($ip in $ips) {
+        if ([string]$ip.IPAddress -eq $script:TunnelIp) { return $true }
+    }
+    return $false
+}
+
+function Stop-PiaSoft {
+    if (Test-Path -LiteralPath $script:Piactl) {
+        $psi = New-Object System.Diagnostics.ProcessStartInfo
+        $psi.FileName = $script:Piactl
+        $psi.Arguments = 'disconnect'
+        $psi.UseShellExecute = $false
+        $psi.CreateNoWindow = $true
+        $proc = New-Object System.Diagnostics.Process
+        $proc.StartInfo = $psi
+        [void]$proc.Start()
+        [void]$proc.WaitForExit()
+    }
+    $wire = Get-Service -Name 'PrivateInternetAccessWireguard' -ErrorAction SilentlyContinue
+    if (($null -ne $wire) -and ($wire.Status -eq 'Running')) {
+        Stop-Service -Name 'PrivateInternetAccessWireguard' -Force -ErrorAction SilentlyContinue
+    }
+}
+
+function Start-PiaSoft {
+    $main = Get-Service -Name 'PrivateInternetAccessService' -ErrorAction SilentlyContinue
+    if (($null -ne $main) -and ($main.Status -ne 'Running')) {
+        Start-Service -Name 'PrivateInternetAccessService' -ErrorAction SilentlyContinue
+    }
+    if (Test-Path -LiteralPath $script:Piactl) {
+        try {
+            $rPsi = New-Object System.Diagnostics.ProcessStartInfo
+            $rPsi.FileName = $script:Piactl
+            $rPsi.Arguments = 'set region us-florida'
+            $rPsi.UseShellExecute = $false
+            $rPsi.CreateNoWindow = $true
+            $rProc = New-Object System.Diagnostics.Process
+            $rProc.StartInfo = $rPsi
+            [void]$rProc.Start()
+            [void]$rProc.WaitForExit(5000)
+        } catch { }
+        $psi = New-Object System.Diagnostics.ProcessStartInfo
+        $psi.FileName = $script:Piactl
+        $psi.Arguments = 'connect'
+        $psi.UseShellExecute = $false
+        $psi.CreateNoWindow = $true
+        $proc = New-Object System.Diagnostics.Process
+        $proc.StartInfo = $psi
+        [void]$proc.Start()
+        [void]$proc.WaitForExit()
+    }
+}
+
+function Start-AwgTunnelService {
+    if (-not (Test-TunnelServicePresent)) { throw 'tunnel service is missing; install is Phase 4' }
+    Start-Service -Name $script:TunnelService -ErrorAction Stop
+}
+
+function Stop-AwgTunnelService {
+    if (-not (Test-TunnelServicePresent)) { return }
+    $svc = Get-Service -Name $script:TunnelService -ErrorAction SilentlyContinue
+    if (($null -ne $svc) -and ($svc.Status -ne 'Stopped')) {
+        Stop-Service -Name $script:TunnelService -Force -ErrorAction Stop
+    }
+}
+
+function Restart-AwgTunnelService {
+    if (-not (Test-TunnelServicePresent)) { throw 'tunnel service is missing' }
+    Restart-Service -Name $script:TunnelService -Force -ErrorAction Stop
+}
+
+function Convert-HandshakeTextToSeconds {
+    param([string]$Text)
+    $lower = $Text.ToLowerInvariant()
+    if ($lower -match 'now|just now') { return 0 }
+    $days = 0
+    $hours = 0
+    $minutes = 0
+    $seconds = 0
+    $any = $false
+    if ($lower -match '(\d+)\s*day') { $days = [int]$Matches[1]; $any = $true }
+    if ($lower -match '(\d+)\s*hour') { $hours = [int]$Matches[1]; $any = $true }
+    if ($lower -match '(\d+)\s*minute') { $minutes = [int]$Matches[1]; $any = $true }
+    if ($lower -match '(\d+)\s*second') { $seconds = [int]$Matches[1]; $any = $true }
+    if (-not $any) { return $null }
+    return ($days * 86400) + ($hours * 3600) + ($minutes * 60) + $seconds
+}
+
+function Get-HandshakeAgeSeconds {
+    # Returns $null when the handshake line is missing. Does not log awg output.
+    if (-not (Test-Path -LiteralPath $script:AwgCli)) { return $null }
+    $psi = New-Object System.Diagnostics.ProcessStartInfo
+    $psi.FileName = $script:AwgCli
+    $psi.Arguments = 'show wg-tunnel'
+    $psi.RedirectStandardOutput = $true
+    $psi.RedirectStandardError = $true
+    $psi.UseShellExecute = $false
+    $psi.CreateNoWindow = $true
+    $proc = New-Object System.Diagnostics.Process
+    $proc.StartInfo = $psi
+    [void]$proc.Start()
+    $stdout = $proc.StandardOutput.ReadToEnd()
+    [void]$proc.WaitForExit()
+    $age = $null
+    foreach ($line in ($stdout -split "`r?`n")) {
+        if ($line -match 'latest handshake:\s*(.*)$') {
+            $age = Convert-HandshakeTextToSeconds $Matches[1]
+        }
+    }
+    return $age
+}
+
+function Test-AiNodeProcess {
+    param([string]$Path, [string]$CommandLine)
+    $blob = ($Path + ' ' + $CommandLine).ToLowerInvariant()
+    $needles = @('\uv\tools\', 'antigravity', 'opencode', 'codex', 'claude', '\mcp', 'grok', 'cloakbrowser', 'scrapling', 'playwright', 'patchright')
+    foreach ($needle in $needles) {
+        if ($blob.Contains($needle)) { return $true }
+    }
+    return $false
+}
+
+function Stop-AiProcesses {
+    param([switch]$IncludeChrome, [switch]$WhatIf, [switch]$ConfirmKill)
+    $script:LastGuardExit = 2
+    if ((-not $WhatIf) -and (-not $ConfirmKill)) {
+        Write-Output 'REFUSED: pass -WhatIf or -ConfirmKill'
+        return
+    }
+    if ($ConfirmKill -and -not $WhatIf -and -not (Test-GuardArmed)) {
+        Write-GuardLog 'ai-guard.log' 'REFUSED confirm-kill reason=phase4-not-armed'
+        Write-Output 'REFUSED: phase 4 is not armed. No processes were killed.'
+        return
+    }
+    $kill = @{
+        'claude.exe' = $true
+        'claude-code.exe' = $true
+        'codex.exe' = $true
+        'opencode.exe' = $true
+        'opencode-cli.exe' = $true
+        'opencode-pty.exe' = $true
+        'chrome-native-host.exe' = $true
+        'antigravity.exe' = $true
+        'agy.exe' = $true
+        'cursor.exe' = $true
+        'windsurf.exe' = $true
+        'chatgpt.exe' = $true
+        'gemini.exe' = $true
+        'grok.exe' = $true
+    }
+    $procs = @(Get-CimInstance -ClassName Win32_Process -ErrorAction SilentlyContinue)
+    $count = 0
+    foreach ($proc in $procs) {
+        $name = [string]$proc.Name
+        if ([string]::IsNullOrWhiteSpace($name)) { continue }
+        $leaf = $name.ToLowerInvariant()
+        if ($leaf -eq 'msedge.exe') { continue }
+        $path = [string]$proc.ExecutablePath
+        $take = $false
+        if ($kill.ContainsKey($leaf)) { $take = $true }
+        if ($IncludeChrome -and ($leaf -eq 'chrome.exe')) { $take = $true }
+        if ($leaf -like 'language_server*.exe') {
+            if ($path.ToLowerInvariant() -match 'antigravity') { $take = $true }
+        }
+        if ($leaf -eq 'node.exe') {
+            if (Test-AiNodeProcess -Path $path -CommandLine ([string]$proc.CommandLine)) { $take = $true }
+        }
+        if (-not $take) { continue }
+        $count++
+        $shown = $path
+        if ([string]::IsNullOrWhiteSpace($shown)) { $shown = '(no-path)' }
+        $line = 'pid=' + $proc.ProcessId + ' name=' + $name + ' path=' + $shown
+        if ($WhatIf) {
+            Write-GuardLog 'ai-guard.log' ('WHATIF ' + $line)
+            Write-Output ('WHATIF ' + $line)
+        } else {
+            try {
+                Stop-Process -Id $proc.ProcessId -Force -ErrorAction Stop
+                Write-GuardLog 'ai-guard.log' ('STOPPED ' + $line)
+                Write-Output ('STOPPED ' + $line)
+            } catch {
+                Write-GuardLog 'ai-guard.log' ('DENIED ' + $line)
+                Write-Output ('DENIED ' + $line)
+            }
+        }
+    }
+    Write-Output ('PROCESS_COUNT=' + $count)
+    $script:LastGuardExit = 0
+    return
+}
+
+function Clear-GuardHostsMarkers {
+    $path = Join-Path $env:SystemRoot 'System32\drivers\etc\hosts'
+    if (-not (Test-Path -LiteralPath $path)) { return 0 }
+    $bytes = [System.IO.File]::ReadAllBytes($path)
+    if ($bytes.Length -eq 0) { return 0 }
+    $text = [System.IO.File]::ReadAllText($path)
+    $lines = $text -split "`r?`n", -1
+    $kept = New-Object System.Collections.Generic.List[string]
+    $removed = 0
+    foreach ($line in $lines) {
+        if ($line -match '(?i)vpn-guard') {
+            $removed++
+            continue
+        }
+        $kept.Add($line) | Out-Null
+    }
+    if ($removed -eq 0) { return 0 }
+    $utf8 = New-Object System.Text.UTF8Encoding $false
+    $joined = [string]::Join("`r`n", @($kept))
+    if ($joined.Trim().Length -eq 0) {
+        [System.IO.File]::WriteAllBytes($path, (New-Object byte[] 0))
+    } else {
+        [System.IO.File]::WriteAllText($path, $joined, $utf8)
+    }
+    return $removed
+}
+
+function Disable-GuardTasks {
+    $tasks = @(Get-ScheduledTask -ErrorAction SilentlyContinue | Where-Object { $_.TaskName -like 'VPN-Guard*' })
+    $count = 0
+    foreach ($task in $tasks) {
+        Disable-ScheduledTask -TaskName $task.TaskName -TaskPath $task.TaskPath -ErrorAction SilentlyContinue | Out-Null
+        $count++
+    }
+    return $count
+}
+
+function Uninstall-AwgTunnelIfPresent {
+    if (-not (Test-TunnelServicePresent)) { return 'SERVICE_ABSENT' }
+    if (-not (Test-Path -LiteralPath $script:AwgExe)) { throw 'amneziawg.exe missing' }
+    $psi = New-Object System.Diagnostics.ProcessStartInfo
+    $psi.FileName = $script:AwgExe
+    $psi.Arguments = '/uninstalltunnelservice wg-tunnel'
+    $psi.UseShellExecute = $false
+    $psi.CreateNoWindow = $true
+    $proc = New-Object System.Diagnostics.Process
+    $proc.StartInfo = $psi
+    [void]$proc.Start()
+    [void]$proc.WaitForExit()
+    return ('UNINSTALL_EXIT=' + $proc.ExitCode)
+}
+
+function Test-AiBlockLockedToIp {
+    param([Parameter(Mandatory = $true)][string]$ExpectedIp)
+    $v4Rules = @(Get-NetFirewallRule -Name 'VPN-Guard-AIBlock-v4-*' -ErrorAction SilentlyContinue)
+    $v6Rules = @(Get-NetFirewallRule -Name 'VPN-Guard-AIBlock-v6-*' -ErrorAction SilentlyContinue)
+    $wantTargets = @(Get-AiExeTargets).Count
+    if (($v4Rules.Count -lt $wantTargets) -or ($v6Rules.Count -lt $wantTargets) -or ($v4Rules.Count -ne $v6Rules.Count)) { return $false }
+    $wantV4 = (@(Get-V4BlockRanges -AllowIp $ExpectedIp) -join ',')
+    $sampleV4 = $v4Rules[0]
+    if (($sampleV4.Enabled -ne 'True') -or ($sampleV4.Action -ne 'Block')) { return $false }
+    $af4 = Get-NetFirewallAddressFilter -AssociatedNetFirewallRule $sampleV4 -ErrorAction SilentlyContinue
+    if ((@($af4.LocalAddress) -join ',') -ne $wantV4) { return $false }
+    $wantV6 = ($script:V6BlockPrefixes -join ',')
+    $sampleV6 = $v6Rules[0]
+    if (($sampleV6.Enabled -ne 'True') -or ($sampleV6.Action -ne 'Block')) { return $false }
+    $af6 = Get-NetFirewallAddressFilter -AssociatedNetFirewallRule $sampleV6 -ErrorAction SilentlyContinue
+    if ((@($af6.LocalAddress) -join ',') -ne $wantV6) { return $false }
+    return $true
+}

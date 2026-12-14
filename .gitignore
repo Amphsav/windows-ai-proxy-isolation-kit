@@ -1,0 +1,23 @@
+# Local secrets, tunnel configs, logs, and runtime state
+*.conf
+*.key
+*.pem
+*.pfx
+*.cer
+*.wfw
+*.etl
+*.log
+*.bak
+config.psd1
+local_proxy.py
+.env
+.env.*
+phase4.ready
+manual_off.flag
+fail-count.txt
+pause-until.txt
+tunnel-down-since.txt
+__pycache__/
+*.pyc
+.DS_Store
+Thumbs.db
