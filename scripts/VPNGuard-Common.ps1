@@ -7,7 +7,7 @@
 #   - NEVER import a whole firewall policy (.wfw).
 #   - NEVER pin a dynamic VPN endpoint FQDN in hosts.
 
-$script:GuardVersion = 'v2.1-turnkey-safe'
+$script:GuardVersion = 'v2.2-turnkey-safe'
 $script:GuardDir = 'C:\ProgramData\VPN-Guard'
 $script:TunnelClient = 'Auto'
 $script:TunnelAdapter = 'wg-ai'
@@ -597,7 +597,8 @@ function Get-AiExeTargets {
     $p0Literals = @(
         (Join-Path $env:USERPROFILE '.local\bin\claude.exe'),
         (Join-Path $env:APPDATA 'npm\node_modules\@opencode\cli\bin\opencode.exe'),
-        (Join-Path $env:USERPROFILE '.grok\bin\grok.exe')
+        (Join-Path $env:USERPROFILE '.grok\bin\grok.exe'),
+        'C:\Program Files\Google\Chrome\Application\PlatformExperienceHelper\platform_experience_helper.exe'
     )
     foreach ($p0l in $p0Literals) {
         if (Test-Path -LiteralPath $p0l) {
@@ -686,6 +687,52 @@ function Add-AiBlockRule {
     New-NetFirewallRule -Name $Name -DisplayName $Name -Group 'VPN-Guard-AIBlock' -Direction Outbound -Action Block -Profile Any -Program $Program -LocalAddress $LocalAddresses -Description $desc -Enabled True -ErrorAction Stop | Out-Null
 }
 
+function Get-HashedGuardNames {
+    param([string[]]$Targets)
+    $plan = New-Object System.Collections.ArrayList
+    $used = @{}
+    foreach ($target in @($Targets)) {
+        if ([string]::IsNullOrWhiteSpace($target)) { continue }
+        $hash = Get-PathHash12 $target
+        $base = $hash
+        $n = 2
+        while ($used.ContainsKey($hash)) {
+            $hash = $base.Substring(0, 8) + $n.ToString('x4')
+            $n++
+        }
+        $used[$hash] = $true
+        [void]$plan.Add([pscustomobject]@{ Hash = $hash; Program = $target })
+    }
+    return $plan.ToArray()
+}
+
+function Normalize-AddressList {
+    param([string[]]$Addresses)
+    $clean = New-Object System.Collections.Generic.List[string]
+    if ($null -ne $Addresses) {
+        foreach ($raw in @($Addresses)) {
+            if ($null -eq $raw) { continue }
+            foreach ($part in ([string]$raw).Split(',')) {
+                $trimmed = $part.Trim().ToLowerInvariant()
+                if ($trimmed.Length -gt 0) { $clean.Add($trimmed) | Out-Null }
+            }
+        }
+    }
+    if ($clean.Count -eq 0) { return '' }
+    $arr = $clean.ToArray()
+    [Array]::Sort($arr)
+    return ([string]::Join(',', $arr))
+}
+
+function Get-GuardFilterFromMap {
+    param($Map, $Rule)
+    if ($null -eq $Map -or $null -eq $Rule) { return $null }
+    foreach ($key in @([string]$Rule.InstanceID, [string]$Rule.Name)) {
+        if (($key.Length -gt 0) -and $Map.ContainsKey($key)) { return $Map[$key] }
+    }
+    return $null
+}
+
 function Invoke-ApplyAiBlock {
     param(
         [Parameter(Mandatory = $true)][string]$AllowIp,
@@ -704,32 +751,106 @@ function Invoke-ApplyAiBlock {
     }
     $targets = @(Get-AiExeTargets)
     if ($targets.Count -eq 0) { throw 'no AI executables found; refusing to publish an empty block set' }
+    $plan = @(Get-HashedGuardNames -Targets $targets)
+    $desired = New-Object System.Collections.ArrayList
     $keep = @{}
-    $used = @{}
-    foreach ($target in $targets) {
-        $hash = Get-PathHash12 $target
-        $base = $hash
-        $n = 2
-        while ($used.ContainsKey($hash)) {
-            $hash = $base.Substring(0, 8) + $n.ToString('x4')
-            $n++
-        }
-        $used[$hash] = $true
-        $v4Name = 'VPN-Guard-AIBlock-v4-' + $hash
-        $v6Name = 'VPN-Guard-AIBlock-v6-' + $hash
-        Add-AiBlockRule -Name $v4Name -Program $target -LocalAddresses $v4
-        Add-AiBlockRule -Name $v6Name -Program $target -LocalAddresses $script:V6BlockPrefixes
+    foreach ($item in $plan) {
+        $v4Name = 'VPN-Guard-AIBlock-v4-' + $item.Hash
+        $v6Name = 'VPN-Guard-AIBlock-v6-' + $item.Hash
+        [void]$desired.Add([pscustomobject]@{ Name = $v4Name; Program = $item.Program; Addrs = $v4 })
+        [void]$desired.Add([pscustomobject]@{ Name = $v6Name; Program = $item.Program; Addrs = @($script:V6BlockPrefixes) })
         $keep[$v4Name] = $true
         $keep[$v6Name] = $true
     }
+    $cim = $null
+    $created = 0
+    $updated = 0
+    $skipped = 0
     $stale = 0
-    foreach ($rule in @(Get-GuardRuleNames)) {
-        if (-not $keep.ContainsKey($rule.Name)) {
-            Remove-NetFirewallRule -Name $rule.Name -ErrorAction SilentlyContinue
-            $stale++
+    $errors = 0
+    $firstError = ''
+    try {
+        $cim = New-CimSession
+        $rules = @(Get-NetFirewallRule -CimSession $cim -Group 'VPN-Guard-AIBlock' -ErrorAction SilentlyContinue | Where-Object {
+                ([string]$_.Group -eq 'VPN-Guard-AIBlock') -or ([string]$_.DisplayGroup -eq 'VPN-Guard-AIBlock')
+            })
+        $addrById = @{}
+        foreach ($af in @(Get-NetFirewallAddressFilter -CimSession $cim -ErrorAction SilentlyContinue)) {
+            $id = [string]$af.InstanceID
+            if (($id.Length -gt 0) -and (-not $addrById.ContainsKey($id))) { $addrById[$id] = $af }
         }
+        $appById = @{}
+        foreach ($pf in @(Get-NetFirewallApplicationFilter -CimSession $cim -ErrorAction SilentlyContinue)) {
+            $id = [string]$pf.InstanceID
+            if (($id.Length -gt 0) -and (-not $appById.ContainsKey($id))) { $appById[$id] = $pf }
+        }
+        $byName = @{}
+        foreach ($rule in $rules) {
+            $ruleName = [string]$rule.Name
+            if (($ruleName.Length -gt 0) -and (-not $byName.ContainsKey($ruleName))) { $byName[$ruleName] = $rule }
+        }
+        foreach ($want in $desired) {
+            try {
+                $rName = [string]$want.Name
+                $wantAddrs = @($want.Addrs)
+                $wantNorm = Normalize-AddressList $wantAddrs
+                $existing = $null
+                if ($byName.ContainsKey($rName)) { $existing = $byName[$rName] }
+                $programMatch = $false
+                $enabledOk = $false
+                $actionOk = $false
+                $dirOk = $false
+                $addrOk = $false
+                $addrObj = $null
+                if ($null -ne $existing) {
+                    $enabledOk = ([string]$existing.Enabled -eq 'True')
+                    $actionOk = ([string]$existing.Action -eq 'Block')
+                    $dirOk = ([string]$existing.Direction -eq 'Outbound')
+                    $appObj = Get-GuardFilterFromMap $appById $existing
+                    if ($null -ne $appObj) {
+                        $programMatch = ([string]$appObj.Program).ToLowerInvariant() -eq ([string]$want.Program).ToLowerInvariant()
+                    }
+                    $addrObj = Get-GuardFilterFromMap $addrById $existing
+                    if ($null -ne $addrObj) {
+                        $addrOk = (Normalize-AddressList @($addrObj.LocalAddress)) -eq $wantNorm
+                    }
+                }
+                if (($null -ne $existing) -and $programMatch -and $enabledOk -and $actionOk -and $dirOk -and $addrOk) {
+                    $skipped++
+                } elseif (($null -ne $existing) -and $programMatch -and $actionOk -and $dirOk -and ($null -ne $addrObj)) {
+                    Set-NetFirewallAddressFilter -CimSession $cim -InputObject $addrObj -LocalAddress $wantAddrs -ErrorAction Stop
+                    if (-not $enabledOk) {
+                        Enable-NetFirewallRule -CimSession $cim -Name $rName -ErrorAction Stop
+                    }
+                    $updated++
+                } else {
+                    if ($null -ne $existing) {
+                        Remove-NetFirewallRule -CimSession $cim -Name $rName -ErrorAction Stop
+                    }
+                    $desc = 'path=' + [string]$want.Program
+                    if ($desc.Length -gt 900) { $desc = $desc.Substring(0, 900) }
+                    New-NetFirewallRule -CimSession $cim -Name $rName -DisplayName $rName -Group 'VPN-Guard-AIBlock' -Direction Outbound -Action Block -Profile Any -Program ([string]$want.Program) -LocalAddress $wantAddrs -Description $desc -Enabled True -ErrorAction Stop | Out-Null
+                    $created++
+                }
+            } catch {
+                $errors++
+                if ([string]::IsNullOrWhiteSpace($firstError)) { $firstError = [string]$_.Exception.Message }
+            }
+        }
+        if ($errors -gt 0) {
+            throw ('AIBlock partial failure count=' + $errors + ' first=' + $firstError)
+        }
+        foreach ($rule in $rules) {
+            $rName = [string]$rule.Name
+            if (-not $keep.ContainsKey($rName)) {
+                Remove-NetFirewallRule -CimSession $cim -Name $rName -ErrorAction Stop
+                $stale++
+            }
+        }
+    } finally {
+        if ($null -ne $cim) { Remove-CimSession $cim }
     }
-    return ('APPLIED targets=' + $targets.Count + ' rules=' + $keep.Count + ' stale_removed=' + $stale + ' mode=' + $Mode)
+    return ('APPLIED targets=' + $targets.Count + ' rules=' + $keep.Count + ' created=' + $created + ' updated=' + $updated + ' skipped=' + $skipped + ' stale_removed=' + $stale + ' mode=' + $Mode)
 }
 
 function Get-AddressMode {
@@ -824,16 +945,21 @@ function Test-TunnelIpAssigned {
 }
 
 function Stop-PiaSoft {
-    if (Test-Path -LiteralPath $script:Piactl) {
-        $psi = New-Object System.Diagnostics.ProcessStartInfo
-        $psi.FileName = $script:Piactl
-        $psi.Arguments = 'disconnect'
-        $psi.UseShellExecute = $false
-        $psi.CreateNoWindow = $true
-        $proc = New-Object System.Diagnostics.Process
-        $proc.StartInfo = $psi
-        [void]$proc.Start()
-        [void]$proc.WaitForExit()
+    $main = Get-Service -Name 'PrivateInternetAccessService' -ErrorAction SilentlyContinue
+    if (($null -ne $main) -and ($main.Status -eq 'Running') -and (Test-Path -LiteralPath $script:Piactl)) {
+        try {
+            $psi = New-Object System.Diagnostics.ProcessStartInfo
+            $psi.FileName = $script:Piactl
+            $psi.Arguments = 'disconnect'
+            $psi.UseShellExecute = $false
+            $psi.CreateNoWindow = $true
+            $proc = New-Object System.Diagnostics.Process
+            $proc.StartInfo = $psi
+            [void]$proc.Start()
+            if (-not $proc.WaitForExit(5000)) {
+                try { $proc.Kill() } catch { }
+            }
+        } catch { }
     }
     $wire = Get-Service -Name 'PrivateInternetAccessWireguard' -ErrorAction SilentlyContinue
     if (($null -ne $wire) -and ($wire.Status -eq 'Running')) {
@@ -1064,21 +1190,120 @@ function Uninstall-AwgTunnelIfPresent {
 
 function Test-AiBlockLockedToIp {
     param([Parameter(Mandatory = $true)][string]$ExpectedIp)
-    $v4Rules = @(Get-NetFirewallRule -Name 'VPN-Guard-AIBlock-v4-*' -ErrorAction SilentlyContinue)
-    $v6Rules = @(Get-NetFirewallRule -Name 'VPN-Guard-AIBlock-v6-*' -ErrorAction SilentlyContinue)
-    $wantTargets = @(Get-AiExeTargets).Count
-    if (($v4Rules.Count -lt $wantTargets) -or ($v6Rules.Count -lt $wantTargets) -or ($v4Rules.Count -ne $v6Rules.Count)) { return $false }
     $mode = Get-AddressMode
-    $wantV4Arr = if ($mode -eq 'ranges') { @(Get-V4BlockRanges -AllowIp $ExpectedIp) } else { @(Get-V4BlockCidrs -AllowIp $ExpectedIp) }
-    $wantV4 = ($wantV4Arr -join ',')
-    $sampleV4 = $v4Rules[0]
-    if (($sampleV4.Enabled -ne 'True') -or ($sampleV4.Action -ne 'Block')) { return $false }
-    $af4 = Get-NetFirewallAddressFilter -AssociatedNetFirewallRule $sampleV4 -ErrorAction SilentlyContinue
-    if ((@($af4.LocalAddress) -join ',') -ne $wantV4) { return $false }
-    $wantV6 = ($script:V6BlockPrefixes -join ',')
-    $sampleV6 = $v6Rules[0]
-    if (($sampleV6.Enabled -ne 'True') -or ($sampleV6.Action -ne 'Block')) { return $false }
-    $af6 = Get-NetFirewallAddressFilter -AssociatedNetFirewallRule $sampleV6 -ErrorAction SilentlyContinue
-    if ((@($af6.LocalAddress) -join ',') -ne $wantV6) { return $false }
-    return $true
+    if ($mode -eq 'ranges') {
+        $v4addrs = @(Get-V4BlockRanges -AllowIp $ExpectedIp)
+    } elseif ($mode -eq 'cidr') {
+        $v4addrs = @(Get-V4BlockCidrs -AllowIp $ExpectedIp)
+    } else {
+        return $false
+    }
+    $wantV4Norm = Normalize-AddressList $v4addrs
+    $wantV6Norm = Normalize-AddressList @($script:V6BlockPrefixes)
+    $targets = @(Get-AiExeTargets)
+    $plan = @(Get-HashedGuardNames -Targets $targets)
+    $expected = @{}
+    foreach ($item in $plan) {
+        $expected['VPN-Guard-AIBlock-v4-' + $item.Hash] = @{ Program = $item.Program; Kind = 'v4' }
+        $expected['VPN-Guard-AIBlock-v6-' + $item.Hash] = @{ Program = $item.Program; Kind = 'v6' }
+    }
+    $cim = $null
+    try {
+        $cim = New-CimSession
+        $rules = @(Get-NetFirewallRule -CimSession $cim -Group 'VPN-Guard-AIBlock' -ErrorAction SilentlyContinue | Where-Object {
+                ([string]$_.Group -eq 'VPN-Guard-AIBlock') -or ([string]$_.DisplayGroup -eq 'VPN-Guard-AIBlock')
+            })
+        if ($rules.Count -ne (2 * $targets.Count)) { return $false }
+        $addrById = @{}
+        foreach ($af in @(Get-NetFirewallAddressFilter -CimSession $cim -ErrorAction SilentlyContinue)) {
+            $id = [string]$af.InstanceID
+            if (($id.Length -gt 0) -and (-not $addrById.ContainsKey($id))) { $addrById[$id] = $af }
+        }
+        $appById = @{}
+        foreach ($pf in @(Get-NetFirewallApplicationFilter -CimSession $cim -ErrorAction SilentlyContinue)) {
+            $id = [string]$pf.InstanceID
+            if (($id.Length -gt 0) -and (-not $appById.ContainsKey($id))) { $appById[$id] = $pf }
+        }
+        $byName = @{}
+        foreach ($rule in $rules) {
+            $ruleName = [string]$rule.Name
+            if (($ruleName.Length -gt 0) -and (-not $byName.ContainsKey($ruleName))) { $byName[$ruleName] = $rule }
+        }
+        foreach ($name in @($expected.Keys)) {
+            if (-not $byName.ContainsKey($name)) { return $false }
+            $rule = $byName[$name]
+            if ([string]$rule.Enabled -ne 'True') { return $false }
+            if ([string]$rule.Action -ne 'Block') { return $false }
+            if ([string]$rule.Direction -ne 'Outbound') { return $false }
+            $appObj = Get-GuardFilterFromMap $appById $rule
+            if ($null -eq $appObj) { return $false }
+            $wantProg = [string]$expected[$name].Program
+            if (([string]$appObj.Program).ToLowerInvariant() -ne $wantProg.ToLowerInvariant()) { return $false }
+            $addrObj = Get-GuardFilterFromMap $addrById $rule
+            if ($null -eq $addrObj) { return $false }
+            $wantNorm = $wantV4Norm
+            if ([string]$expected[$name].Kind -eq 'v6') { $wantNorm = $wantV6Norm }
+            if ((Normalize-AddressList @($addrObj.LocalAddress)) -ne $wantNorm) { return $false }
+        }
+        return $true
+    } catch {
+        return $false
+    } finally {
+        if ($null -ne $cim) { Remove-CimSession $cim }
+    }
+}
+
+function Clear-WatchdogStateFiles {
+    foreach ($name in @('pause-until.txt', 'fail-count.txt', 'tunnel-down-since.txt', 'paused-net-sig.txt', 'last-pause-reset.txt')) {
+        $path = Join-Path $script:GuardDir $name
+        if (Test-Path -LiteralPath $path) {
+            Remove-Item -LiteralPath $path -Force -ErrorAction SilentlyContinue
+        }
+    }
+}
+
+function Get-PhysicalNetworkState {
+    $hasGw = $false
+    $hasInet = $false
+    $lines = New-Object System.Collections.Generic.List[string]
+    $adapters = @(Get-NetAdapter -ErrorAction SilentlyContinue | Where-Object {
+            ($_.Status -eq 'Up') -and ($_.Name -ne $script:TunnelAdapter) -and ($_.Name -ne 'wgpia0')
+        })
+    foreach ($ad in $adapters) {
+        $hop = ''
+        $conn = ''
+        $cfg = $null
+        try { $cfg = Get-NetIPConfiguration -InterfaceIndex $ad.ifIndex -ErrorAction SilentlyContinue } catch { $cfg = $null }
+        if ($null -ne $cfg) {
+            foreach ($gw in @($cfg.IPv4DefaultGateway)) {
+                if ($null -eq $gw) { continue }
+                $next = [string]$gw.NextHop
+                if (-not [string]::IsNullOrWhiteSpace($next)) {
+                    $hop = $next.Trim()
+                    $hasGw = $true
+                    break
+                }
+            }
+        }
+        $prof = $null
+        try { $prof = Get-NetConnectionProfile -InterfaceIndex $ad.ifIndex -ErrorAction SilentlyContinue } catch { $prof = $null }
+        if ($null -ne $prof) {
+            $conn = [string]$prof.IPv4Connectivity
+            if ($conn -eq 'Internet') { $hasInet = $true }
+        }
+        $lines.Add([string]$ad.Name + '|' + $hop + '|' + $conn) | Out-Null
+    }
+    $arr = $lines.ToArray()
+    if ($arr.Count -gt 1) { [Array]::Sort($arr) }
+    $payload = [string]::Join("`n", $arr)
+    $sha = [System.Security.Cryptography.SHA256]::Create()
+    try {
+        $bytes = [System.Text.Encoding]::UTF8.GetBytes($payload)
+        $hash = $sha.ComputeHash($bytes)
+    } finally {
+        $sha.Dispose()
+    }
+    $hex = ([System.BitConverter]::ToString($hash)).Replace('-', '').ToLowerInvariant()
+    $sig = $hex.Substring(0, 16)
+    return [pscustomobject]@{ HasGateway = $hasGw; HasInternet = $hasInet; Signature = $sig }
 }

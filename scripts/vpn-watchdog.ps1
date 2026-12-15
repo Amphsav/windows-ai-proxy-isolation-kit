@@ -1,4 +1,4 @@
-# VPN-Guard v2 watchdog (config-driven, v2.1-turnkey-safe).
+# VPN-Guard v2.2 watchdog (config-driven, v2.2-turnkey-safe).
 # No firewall-event triggers (no EventID 2071/2073). Never sets DefaultOutboundAction=Block.
 # On Circuit-Breaker trip (3 failed restarts), stops the dead tunnel so Wi-Fi/Edge stay alive
 # while AIBlock rules keep AI+Chrome 100% locked against native ISP leaks, then retries in 15 min.
@@ -47,10 +47,7 @@ function Invoke-WatchdogBody {
         Invoke-EnsureOutboundAllow | Out-Null
         if ($OnBoot) {
             Remove-ManualOffFlag
-            foreach ($name in @('pause-until.txt', 'fail-count.txt', 'tunnel-down-since.txt')) {
-                $p = Join-Path $script:GuardDir $name
-                if (Test-Path -LiteralPath $p) { Remove-Item -LiteralPath $p -Force -ErrorAction SilentlyContinue }
-            }
+            Clear-WatchdogStateFiles
             if (-not (Test-AiBlockLockedToIp -ExpectedIp $script:TunnelIp)) {
                 $applied = Invoke-LockAwgRules
                 Write-GuardLog 'vpn-watchdog.log' ('onboot ' + $applied)
@@ -73,7 +70,7 @@ function Invoke-WatchdogBody {
         $age = Get-HandshakeAgeSeconds
         if (($null -ne $age) -and ($age -lt 150) -and (Test-TunnelIpAssigned)) {
             Write-GuardText 'fail-count.txt' '0'
-            foreach ($name in @('pause-until.txt', 'tunnel-down-since.txt')) {
+            foreach ($name in @('pause-until.txt', 'tunnel-down-since.txt', 'paused-net-sig.txt')) {
                 $path = Join-Path $script:GuardDir $name
                 if (Test-Path -LiteralPath $path) { Remove-Item -LiteralPath $path -Force -ErrorAction SilentlyContinue }
             }
@@ -100,13 +97,48 @@ function Invoke-WatchdogBody {
             $applied = Invoke-LockAwgRules
             Write-GuardLog 'vpn-watchdog.log' ('tunnel-down ' + $applied)
         }
+        $net = Get-PhysicalNetworkState
+        if ((-not $net.HasGateway) -or (-not $net.HasInternet)) {
+            Write-GuardLog 'vpn-watchdog.log' 'no-physical-internet skip-failcount wifi-kept-alive'
+            return 0
+        }
         $pauseRaw = Read-GuardText 'pause-until.txt'
         if (-not [string]::IsNullOrWhiteSpace($pauseRaw)) {
             try {
                 $pauseUntil = [datetime]::Parse($pauseRaw)
                 if ($pauseUntil -gt $now) {
-                    Write-GuardLog 'vpn-watchdog.log' 'circuit-open wifi-kept-alive'
-                    return 0
+                    $pausedSig = Read-GuardText 'paused-net-sig.txt'
+                    $resetRaw = Read-GuardText 'last-pause-reset.txt'
+                    $cooldownOk = $true
+                    if (-not [string]::IsNullOrWhiteSpace($resetRaw)) {
+                        try {
+                            $resetAt = [datetime]::Parse($resetRaw)
+                            if (((Get-Date) - $resetAt).TotalSeconds -lt 180) { $cooldownOk = $false }
+                        } catch { $cooldownOk = $false }
+                    }
+                    $sig = [string]$net.Signature
+                    if (($sig.Length -gt 0) -and ($sig -ne $pausedSig) -and $cooldownOk) {
+                        Start-Sleep -Seconds 10
+                        $net2 = Get-PhysicalNetworkState
+                        Start-Sleep -Seconds 10
+                        $net3 = Get-PhysicalNetworkState
+                        $stable = $net2.HasGateway -and $net2.HasInternet -and ([string]$net2.Signature -eq $sig) -and $net3.HasGateway -and $net3.HasInternet -and ([string]$net3.Signature -eq $sig)
+                        if ($stable) {
+                            foreach ($resetName in @('pause-until.txt', 'paused-net-sig.txt')) {
+                                $resetPath = Join-Path $script:GuardDir $resetName
+                                if (Test-Path -LiteralPath $resetPath) { Remove-Item -LiteralPath $resetPath -Force -ErrorAction SilentlyContinue }
+                            }
+                            Write-GuardText 'fail-count.txt' '0'
+                            Write-GuardText 'last-pause-reset.txt' (Get-Date).ToString('o')
+                            Write-GuardLog 'vpn-watchdog.log' ('circuit-reset-new-stable-network sig=' + $sig)
+                        } else {
+                            Write-GuardLog 'vpn-watchdog.log' 'circuit-open new-network-unstable wifi-kept-alive'
+                            return 0
+                        }
+                    } else {
+                        Write-GuardLog 'vpn-watchdog.log' 'circuit-open wifi-kept-alive'
+                        return 0
+                    }
                 }
             } catch { }
         }
@@ -116,9 +148,10 @@ function Invoke-WatchdogBody {
         if ($count -ge 3) {
             $until = $now.AddMinutes(15)
             Write-GuardText 'pause-until.txt' $until.ToString('o')
+            Write-GuardText 'paused-net-sig.txt' ([string]$net.Signature)
             Write-GuardText 'fail-count.txt' '0'
             try { Stop-AwgTunnelService } catch { }
-            Write-GuardLog 'vpn-watchdog.log' 'circuit-paused-15m dead-tunnel-stopped wifi-alive ai-locked'
+            Write-GuardLog 'vpn-watchdog.log' ('circuit-paused-15m dead-tunnel-stopped wifi-alive ai-locked sig=' + [string]$net.Signature)
             return 0
         }
         $count++

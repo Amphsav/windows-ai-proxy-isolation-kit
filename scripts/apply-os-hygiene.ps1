@@ -30,6 +30,8 @@ param(
     [switch]$DisableStandbyNetwork,
     [switch]$ConfigureChromePolicies,
     [switch]$ConfigureEdgePolicies,
+    [switch]$DisableBrowserAutostart,
+    [switch]$UseDhcpWifiDns,
     [string]$Timezone = '',
     [int]$GeoId = 0,
     [switch]$DryRun
@@ -56,6 +58,7 @@ if ($All) {
     $DisableStandbyNetwork = $true
     $ConfigureChromePolicies = $true
     $ConfigureEdgePolicies = $true
+    $DisableBrowserAutostart = $true
 }
 
 function Step-Log {
@@ -101,8 +104,16 @@ if ($DisableIPv6) {
     }
 }
 
-# 2. Cloudflare DNS (1.1.1.1 / 1.0.0.1 — no EDNS Client Subnet leak unlike 8.8.8.8)
-if ($SetDnsCloudflare) {
+# 2. Physical NIC DNS: DHCP (best for hotel Wi-Fi/captive portals/hotspots) or Cloudflare 1.1.1.1 / 1.0.0.1
+if ($UseDhcpWifiDns) {
+    foreach ($nic in $physNics) {
+        Step-Log 'DNS' ('Reset IPv4 DNS to automatic DHCP on "' + $nic.Name + '" (tunnel DNS + SMHNR=1 + DoH=off still enforce VPN DNS inside tunnel)')
+        if (-not $DryRun) {
+            Set-DnsClientServerAddress -InterfaceIndex $nic.ifIndex -ResetServerAddresses -ErrorAction SilentlyContinue
+        }
+    }
+    if (-not $DryRun) { Clear-DnsClientCache -ErrorAction SilentlyContinue }
+} elseif ($SetDnsCloudflare) {
     foreach ($nic in $physNics) {
         Step-Log 'DNS' ('Set IPv4 DNS 1.1.1.1, 1.0.0.1 on "' + $nic.Name + '"')
         if (-not $DryRun) {
@@ -183,6 +194,23 @@ if ($ConfigureEdgePolicies) {
     $ep = 'HKLM:\SOFTWARE\Policies\Microsoft\Edge'
     Set-RegStringSafe -Path $ep -Name 'DnsOverHttpsMode' -Value 'off'
     Set-RegStringSafe -Path $ep -Name 'WebRtcLocalhostIpHandling' -Value 'disable_non_proxied_udp'
+}
+
+# 8. Browser Autostart, Background Mode & Windows RestartApps/ARSO Hardening (v2.2)
+if ($DisableBrowserAutostart) {
+    Set-RegDwordSafe -Path 'HKCU:\Software\Microsoft\Windows NT\CurrentVersion\Winlogon' -Name 'RestartApps' -Value 0
+    Set-RegDwordSafe -Path 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System' -Name 'DisableAutomaticRestartSignOn' -Value 1
+    Set-RegDwordSafe -Path 'HKLM:\SOFTWARE\Policies\Google\Chrome' -Name 'BackgroundModeEnabled' -Value 0
+    Set-RegDwordSafe -Path 'HKLM:\SOFTWARE\Policies\Microsoft\Edge' -Name 'StartupBoostEnabled' -Value 0
+    Set-RegDwordSafe -Path 'HKLM:\SOFTWARE\Policies\Microsoft\Edge' -Name 'BackgroundModeEnabled' -Value 0
+    foreach ($tp in @('\GoogleUserPEH\', '\Mozilla\')) {
+        foreach ($t in @(Get-ScheduledTask -TaskPath $tp -ErrorAction SilentlyContinue)) {
+            Step-Log 'TASK' ('Disable background browser telemetry task ' + $t.TaskPath + $t.TaskName)
+            if (-not $DryRun) {
+                Disable-ScheduledTask -TaskName $t.TaskName -TaskPath $t.TaskPath -ErrorAction SilentlyContinue | Out-Null
+            }
+        }
+    }
 }
 
 Write-Output $(if ($DryRun) { 'OS_HYGIENE_DRY_RUN_OK' } else { 'OS_HYGIENE_APPLIED_OK (restart Chrome/Edge so new policies take effect)' })

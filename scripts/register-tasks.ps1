@@ -140,7 +140,7 @@ $watchTriggers = @'
 $sleepTriggers = @'
     <EventTrigger>
       <Enabled>true</Enabled>
-      <Delay>PT1S</Delay>
+      <Delay>PT0S</Delay>
       <Subscription>&lt;QueryList&gt;&lt;Query Id="0" Path="System"&gt;&lt;Select Path="System"&gt;*[System[Provider[@Name='Microsoft-Windows-Kernel-Power'] and (EventID=42 or EventID=506)]]&lt;/Select&gt;&lt;/Query&gt;&lt;/QueryList&gt;</Subscription>
     </EventTrigger>
 '@

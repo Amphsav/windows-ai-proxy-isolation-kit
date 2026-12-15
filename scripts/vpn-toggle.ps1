@@ -1,4 +1,4 @@
-# VPN-Guard v2 button handler (config-driven, v2.1-turnkey-safe).
+# VPN-Guard v2.2 button handler (config-driven, v2.2-turnkey-safe).
 # Only parameter: -Action On, Off, or BackupPIA (optional -SkipKillProcesses for automated self-test only).
 # NEVER sets DefaultOutboundAction=Block. Wi-Fi and Edge stay alive on Off and on failed On.
 
@@ -34,17 +34,26 @@ function Test-DirectWifiHealthy {
 
 function Invoke-ToggleOn {
     Invoke-EnsureOutboundAllow | Out-Null
+    Clear-WatchdogStateFiles
     if ($script:BackupPiaEnabled -or (Test-Path -LiteralPath $script:Piactl)) {
         Stop-PiaSoft
     }
     if (-not (Test-AiBlockLockedToIp -ExpectedIp $script:TunnelIp)) {
         Invoke-LockAwgRules | Out-Null
     }
+    $restartedOnce = $false
     try {
         $svc = Get-Service -Name $script:TunnelService -ErrorAction SilentlyContinue
         if ($null -eq $svc) { throw ('tunnel service missing: ' + $script:TunnelService) }
         if ($svc.Status -ne 'Running') {
             Start-AwgTunnelService
+        } else {
+            $hsAge = Get-HandshakeAgeSeconds
+            if (($null -eq $hsAge) -or ($hsAge -gt 150)) {
+                Restart-AwgTunnelService
+                $restartedOnce = $true
+                Write-GuardLog 'vpn-toggle.log' 'ON stale-tunnel-restarted-upfront'
+            }
         }
     } catch {
         Set-ManualOffFlag
@@ -54,9 +63,21 @@ function Invoke-ToggleOn {
         exit 1
     }
     $deadline = (Get-Date).AddSeconds(30)
+    $loopStart = Get-Date
     $confirmed = $false
     $lastPublic = 'loc= colo= kind='
     while ($true) {
+        if ((((Get-Date) - $loopStart).TotalSeconds -ge 8) -and (-not $restartedOnce)) {
+            try {
+                Restart-AwgTunnelService
+                $restartedOnce = $true
+                $deadline = (Get-Date).AddSeconds(25)
+                Write-GuardLog 'vpn-toggle.log' 'ON stale-tunnel-restarted'
+            } catch {
+                $restartedOnce = $true
+                Write-GuardLog 'vpn-toggle.log' ('ON stale-tunnel-restart-err=' + $_.Exception.Message)
+            }
+        }
         if (Test-TunnelIpAssigned) {
             $trace = Get-CfTrace
             $lastPublic = Format-TracePublic $trace
@@ -77,6 +98,7 @@ function Invoke-ToggleOn {
     }
     Clear-DnsClientCache -ErrorAction SilentlyContinue
     Remove-ManualOffFlag
+    Clear-WatchdogStateFiles
     Write-GuardLog 'vpn-toggle.log' ('ON confirmed ' + $lastPublic + ' hole=' + $script:TunnelIp)
     Write-Output ('OK: ' + $lastPublic + ' (AI+Chrome active through ' + $script:ExpectedLoc + ' tunnel)')
 }
@@ -84,6 +106,7 @@ function Invoke-ToggleOn {
 function Invoke-ToggleOff {
     Set-ManualOffFlag
     Invoke-EnsureOutboundAllow | Out-Null
+    Clear-WatchdogStateFiles
     $killTag = 'skipped-by-test'
     if (-not $SkipKillProcesses) {
         Stop-AiProcesses -IncludeChrome -ConfirmKill | Out-Null
@@ -114,6 +137,7 @@ function Invoke-ToggleBackup {
     }
     Set-ManualOffFlag
     Invoke-EnsureOutboundAllow | Out-Null
+    Clear-WatchdogStateFiles
     if (-not $SkipKillProcesses) {
         Stop-AiProcesses -IncludeChrome -ConfirmKill | Out-Null
     }
