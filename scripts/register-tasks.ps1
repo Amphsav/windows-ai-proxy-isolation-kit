@@ -61,6 +61,10 @@ $Triggers
     <Enabled>$enabledXml</Enabled>
     <Hidden>false</Hidden>
     <RunOnlyIfIdle>false</RunOnlyIfIdle>
+    <IdleSettings>
+      <StopOnIdleEnd>false</StopOnIdleEnd>
+      <RestartOnIdle>false</RestartOnIdle>
+    </IdleSettings>
     <WakeToRun>false</WakeToRun>
     <ExecutionTimeLimit>$Limit</ExecutionTimeLimit>
     <Priority>7</Priority>
@@ -126,8 +130,7 @@ $watchTriggers = @'
     <CalendarTrigger>
       <Repetition>
         <Interval>PT3M</Interval>
-        <Duration>P1D</Duration>
-        <StopAtDurationEnd>true</StopAtDurationEnd>
+        <StopAtDurationEnd>false</StopAtDurationEnd>
       </Repetition>
       <StartBoundary>2026-01-01T00:00:00</StartBoundary>
       <Enabled>true</Enabled>

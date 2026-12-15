@@ -203,12 +203,21 @@ if ($DisableBrowserAutostart) {
     Set-RegDwordSafe -Path 'HKLM:\SOFTWARE\Policies\Google\Chrome' -Name 'BackgroundModeEnabled' -Value 0
     Set-RegDwordSafe -Path 'HKLM:\SOFTWARE\Policies\Microsoft\Edge' -Name 'StartupBoostEnabled' -Value 0
     Set-RegDwordSafe -Path 'HKLM:\SOFTWARE\Policies\Microsoft\Edge' -Name 'BackgroundModeEnabled' -Value 0
-    foreach ($tp in @('\GoogleUserPEH\', '\Mozilla\')) {
+    # Manual-only Chrome updates via official Google Update policy (prevents silent version upgrades creating new updater services)
+    Set-RegDwordSafe -Path 'HKLM:\SOFTWARE\Policies\Google\Update' -Name 'UpdateDefault' -Value 2
+    Set-RegDwordSafe -Path 'HKLM:\SOFTWARE\Policies\Google\Update' -Name 'AutoUpdateCheckPeriodMinutes' -Value 0
+    foreach ($tp in @('\GoogleUserPEH\', '\GoogleSystem\GoogleUpdater\', '\Mozilla\')) {
         foreach ($t in @(Get-ScheduledTask -TaskPath $tp -ErrorAction SilentlyContinue)) {
-            Step-Log 'TASK' ('Disable background browser telemetry task ' + $t.TaskPath + $t.TaskName)
+            Step-Log 'TASK' ('Disable background browser telemetry/updater task ' + $t.TaskPath + $t.TaskName)
             if (-not $DryRun) {
                 Disable-ScheduledTask -TaskName $t.TaskName -TaskPath $t.TaskPath -ErrorAction SilentlyContinue | Out-Null
             }
+        }
+    }
+    foreach ($svc in @(Get-Service -Name 'GoogleUpdater*','edgeupdate' -ErrorAction SilentlyContinue)) {
+        Step-Log 'SVC' ('Set browser updater service ' + $svc.Name + ' to Manual')
+        if (-not $DryRun) {
+            Set-Service -Name $svc.Name -StartupType Manual -ErrorAction SilentlyContinue
         }
     }
 }

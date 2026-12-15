@@ -2,7 +2,7 @@
 
 > **Turnkey, non-bricking App-Scoped Kill Switch (WireGuard & AmneziaWG), automated Windows 10/11 OS hygiene, packet-level `pktmon` zero-leak proof, AI Setup Master Prompt, and two-layer audit checklists for workstations running AI platforms (Claude, ChatGPT/Codex, Gemini, OpenCode, Grok).**
 
-[Быстрый старт с ИИ (10 мин)](#путь-1-настроить-всё-с-ии-ассистентом-за-10-минут-рекомендуется) | [Ручной старт (3 команды)](#путь-2-ручная-настройка-за-3-команды-powershell-от-администратора) | [Архитектура Variant B](#архитектура-variant-b-почему-не-глобальный-block) | [Все файлы](#структура-репозитория) | [English Summary](#english-summary)
+[Быстрый старт с ИИ (10 мин)](#путь-1-настроить-всё-с-ии-ассистентом-за-10-минут-рекомендуется) | [Ручной старт (4 шага)](#путь-2-ручная-настройка-за-4-шага-powershell-от-администратора) | [Архитектура Variant B](#архитектура-variant-b-почему-не-глобальный-block) | [Все файлы](#структура-репозитория) | [English Summary](#english-summary)
 
 ---
 
@@ -17,7 +17,7 @@
 - **Windows и обычный интернет физически не могут сломаться:** `DefaultOutboundAction` всегда остаётся в штатном `Allow`, ни одно встроенное правило `CoreNet-*` не отключается. При нажатии **`VPN OFF`** (или срабатывании Circuit-Breaker сторожа при падении VPN-сервера) ИИ-процессы и рабочий Chrome автоматически закрываются и остаются запертыми, а обычный браузер (Microsoft Edge для локальных банков) и системные службы (`Dnscache`, `Dhcp`, `NlaSvc`) работают без перебоев.
 - **Универсальность:** поддерживает **как AmneziaWG 3.x**, так и **обычный WireGuard**, любую страну выхода (`US`, `DE`, `NL`, `GB`, `CA`, `PL` и др.) и любые пользовательские пути к `.exe` через `config.psd1`.
 - **Изоляция скраперов (fail-closed):** готовые шаблоны обёрток (`scripts/scrapers/`) для изоляции автоматизированных браузеров/скраперов (`cloakbrowser`, `Scrapling`) на отдельный вторичный прокси, чтобы скрапинг не портил репутацию основного чистого резидентского IP.
-- **Устойчивость v2.2 (без зависаний Mutex и с умным Circuit-Breaker при смене Wi-Fi):** инкрементальное обновление правил Брандмауэра одной CIM-сессией (`Set-NetFirewallAddressFilter` — секунды вместо 9 минут), полная проверка всех правил в `Test-AiBlockLockedToIp` (с учётом режима `ranges`/`cidr`), умный сторож с анти-флаппинг сбросом 15-минутной паузы при подключении к новой стабильной сети, авто-рестарт «зависшего» туннеля после сна S0, `SleepKill` без задержки (`PT0S`) и защита от автозапуска/фоновых задач браузеров (`RestartApps=0`, `DisableAutomaticRestartSignOn=1`, `BackgroundModeEnabled=0`, `GoogleUserPEH`).
+- **Устойчивость v2.2.1 (без зависаний Mutex и с умным Circuit-Breaker при смене Wi-Fi):** инкрементальное обновление правил Брандмауэра одной CIM-сессией (`Set-NetFirewallAddressFilter` — секунды вместо 9 минут), полная проверка всех правил в `Test-AiBlockLockedToIp` (с учётом режима `ranges`/`cidr`), умный сторож с анти-флаппинг сбросом 15-минутной паузы при подключении к новой стабильной сети и исправленным `CalendarTrigger` (без `StopAtDurationEnd`), авто-рестарт «зависшего» туннеля после сна S0, `SleepKill` без задержки (`PT0S`, `StopOnIdleEnd=false`), чистая переустановка службы в `install.ps1` при смене `.conf`, покрытие платформенных бинарей OpenCode CLI + `GoogleUpdater`, и защита от автозапуска/тихих обновлений браузеров (`RestartApps=0`, `DisableAutomaticRestartSignOn=1`, `BackgroundModeEnabled=0`, `UpdateDefault=2`, `-UseDhcpWifiDns`).
 
 ---
 
@@ -38,7 +38,7 @@
 
 ---
 
-## Путь 2: Ручная настройка за 3 команды PowerShell (от Администратора)
+## Путь 2: Ручная настройка за 4 шага (PowerShell от Администратора)
 
 Открой **PowerShell от имени Администратора** в папке скачанного репозитория:
 

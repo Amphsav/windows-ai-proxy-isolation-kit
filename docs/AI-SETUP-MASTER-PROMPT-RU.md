@@ -7,7 +7,7 @@
 > **Как использовать (30 секунд):**
 > 1. Скачай этот репозиторий на ПК (например, в `C:\Tools\windows-ai-proxy-isolation-kit`).
 > 2. Запусти своего ИИ-ассистента (или терминал) **от имени Администратора** (чтобы он мог настроить службу туннеля и правила Windows Firewall).
-> 3. Заполни **4 строчки** в блоке «Карточка пользователя» ниже и отправь весь текст под чертой своему ИИ.
+> 3. Заполни **5 строк** в блоке «Карточка пользователя» ниже и отправь весь текст под чертой своему ИИ.
 
 ---
 
@@ -27,7 +27,7 @@
 
 ---
 
-## ТЕКСТ ПРОМПТА (скопируй всё ниже, заполни 4 поля и отправь ИИ)
+## ТЕКСТ ПРОМПТА (скопируй всё ниже, заполни 5 полей и отправь ИИ)
 
 ```markdown
 ### Карточка пользователя (заполни перед отправкой)
@@ -72,7 +72,7 @@
 #### Фаза 1 — Подготовка клиента VPN и очистка конфликтов (если нужно)
 1. Если на ПК ещё не установлен AmneziaWG / WireGuard — дай пользователю прямую официальную команду установки (`winget` или официальный релиз GitHub `amnezia-vpn/amneziawg-windows-client` / `wireguard.com/install`) и дождись установки.
 2. Если обнаружен другой активный VPN (PIA / Proton / v2rayN / Hiddify):
-   - Не удаляй его! Если нужно сохранить его как резерв, переведи его службу в `Manual` и отключи его автозапуск, чтобы он не конфликтовал по маршрутам `0.0.0.0/0` после перезагрузки.
+   - Не удаляй его! Если нужно сохранить его как резерв, переведи его службу в `Manual`, отключи его автозапуск и **обязательно выключи в нём собственный Kill Switch и overrideDNS** (например, в PIA `killswitch=off` и `overrideDNS=off`), чтобы он не конфликтовал с маршрутами и DNS после перезагрузки.
 3. Если найдены забытые локальные прокси-форвардеры (`127.0.0.1:xxxx` в User Env / WinINET / Chrome policy), которые создают двойной прокси (split-brain) поверх VPN — согласуй с пользователем их очистку.
 4. Попроси подтверждение на Фазу 2.
 
@@ -100,7 +100,7 @@
    powershell.exe -NoProfile -ExecutionPolicy Bypass -File "C:\ProgramData\VPN-Guard\apply-os-hygiene.ps1" `
      -All -Timezone "<TIMEZONE>" -GeoId <GEOID> -DryRun
    ```
-2. Покажи пользователю, что именно изменится (IPv6 OFF на физических адаптерах, DNS `1.1.1.1/1.0.0.1`, `SMHNR=1`, часовой пояс + `tzautoupdate=Disabled` + `W32Time`, `GeoId`, Location=`Deny`, Modern Standby S0 Disconnected через `SUB_NONE`, политики Chrome/Edge DoH=off + WebRTC `disable_non_proxied_udp`).
+2. Покажи пользователю, что именно изменится (IPv6 OFF на физических адаптерах, DNS `1.1.1.1/1.0.0.1` — либо добавь флаг **`-UseDhcpWifiDns`** для ноутбуков, часто подключающихся к отелям/Captive Portal/мобильным хотспотам, `SMHNR=1`, часовой пояс + `tzautoupdate=Disabled` + `W32Time`, `GeoId`, Location=`Deny`, Modern Standby S0 Disconnected через `SUB_NONE`, политики Chrome/Edge DoH=off + WebRTC `disable_non_proxied_udp` + отключение автозапуска/фоновых задач `RestartApps=0`, `DisableAutomaticRestartSignOn=1`, `BackgroundModeEnabled=0`, `GoogleUpdater` Manual).
 3. После согласия пользователя примени без `-DryRun` и проверь живой вывод:
    - `curl.exe --noproxy * -6 --max-time 4 https://www.cloudflare.com/cdn-cgi/trace` → должен упасть с ошибкой (`6` или `7`);
    - `powercfg /a` → Modern Standby S0 «Без подключения к сети» (`Network Disconnected`, если поддерживается железом; если нет — честно зафиксируй факт).

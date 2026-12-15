@@ -226,22 +226,21 @@ Write-Output ('CONFIG_WRITTEN: ' + (Join-Path $GuardDir 'config.psd1'))
 . (Join-Path $GuardDir 'VPNGuard-Common.ps1')
 Invoke-EnsureOutboundAllow | Out-Null
 
-# 5. Install and start tunnel service (if not already installed)
+# 5. Install and start tunnel service (re-install cleanly if service already exists so updated .conf takes effect!)
 $existingSvc = Get-Service -Name $tunnelSvc -ErrorAction SilentlyContinue
-if ($null -eq $existingSvc) {
-    Write-Output ('INSTALLING_TUNNEL_SERVICE: ' + $tunnelSvc)
-    $p = Start-Process -FilePath $tunnelGui -ArgumentList ('/installtunnelservice "' + $dstConf + '"') -Wait -PassThru -WindowStyle Hidden
-    if ($p.ExitCode -ne 0) {
-        Write-Error ('Tunnel service installation failed with exit code ' + $p.ExitCode)
-        exit 1
-    }
+if ($null -ne $existingSvc) {
+    Write-Output ('TUNNEL_SERVICE_EXISTS: ' + $tunnelSvc + ' (reinstalling cleanly to apply current .conf)')
+    try { Stop-Service -Name $tunnelSvc -Force -ErrorAction SilentlyContinue } catch { }
+    $u = Start-Process -FilePath $tunnelGui -ArgumentList ('/uninstalltunnelservice ' + $TunnelName) -Wait -PassThru -WindowStyle Hidden
     Start-Sleep -Seconds 2
-} else {
-    Write-Output ('TUNNEL_SERVICE_EXISTS: ' + $tunnelSvc + ' (status=' + $existingSvc.Status + ')')
-    if ($existingSvc.Status -ne 'Running') {
-        Start-Service -Name $tunnelSvc -ErrorAction Stop
-    }
 }
+Write-Output ('INSTALLING_TUNNEL_SERVICE: ' + $tunnelSvc)
+$p = Start-Process -FilePath $tunnelGui -ArgumentList ('/installtunnelservice "' + $dstConf + '"') -Wait -PassThru -WindowStyle Hidden
+if ($p.ExitCode -ne 0) {
+    Write-Error ('Tunnel service installation failed with exit code ' + $p.ExitCode)
+    exit 1
+}
+Start-Sleep -Seconds 2
 
 # Configure service recovery (auto-restart on crash)
 & sc.exe config $tunnelSvc start= auto | Out-Null

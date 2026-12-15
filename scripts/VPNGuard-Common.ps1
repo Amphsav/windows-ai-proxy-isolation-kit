@@ -7,7 +7,7 @@
 #   - NEVER import a whole firewall policy (.wfw).
 #   - NEVER pin a dynamic VPN endpoint FQDN in hosts.
 
-$script:GuardVersion = 'v2.2-turnkey-safe'
+$script:GuardVersion = 'v2.2.1-turnkey-safe'
 $script:GuardDir = 'C:\ProgramData\VPN-Guard'
 $script:TunnelClient = 'Auto'
 $script:TunnelAdapter = 'wg-ai'
@@ -629,6 +629,26 @@ function Get-AiExeTargets {
             Get-ChildItem -LiteralPath $_.FullName -Recurse -Depth 3 -Filter '*.exe' -File -ErrorAction SilentlyContinue | ForEach-Object {
                 $lk = $_.FullName.ToLowerInvariant()
                 if (-not $seen.ContainsKey($lk)) { $seen[$lk] = $true; $found.Add($_.FullName) | Out-Null }
+            }
+        }
+    }
+    # Targeted scan of @opencode CLI binaries (bypasses \node_modules\ filter, covers platform packages)
+    $ocRoot = Join-Path $env:APPDATA 'npm\node_modules\@opencode'
+    if (Test-Path -LiteralPath $ocRoot) {
+        Get-ChildItem -LiteralPath $ocRoot -Recurse -Depth 4 -Filter 'opencode.exe' -File -ErrorAction SilentlyContinue | ForEach-Object {
+            $lk = $_.FullName.ToLowerInvariant()
+            if (-not $seen.ContainsKey($lk)) { $seen[$lk] = $true; $found.Add($_.FullName) | Out-Null }
+        }
+    }
+    # GoogleUpdater versioned updater.exe (ensures manual Chrome updates only exit via tunnel)
+    foreach ($guRoot in @('C:\Program Files (x86)\Google\GoogleUpdater', 'C:\Program Files\Google\GoogleUpdater')) {
+        if (Test-Path -LiteralPath $guRoot) {
+            Get-ChildItem -LiteralPath $guRoot -Directory -ErrorAction SilentlyContinue | ForEach-Object {
+                $uExe = Join-Path $_.FullName 'updater.exe'
+                if (Test-Path -LiteralPath $uExe) {
+                    $lk = $uExe.ToLowerInvariant()
+                    if (-not $seen.ContainsKey($lk)) { $seen[$lk] = $true; $found.Add($uExe) | Out-Null }
+                }
             }
         }
     }
