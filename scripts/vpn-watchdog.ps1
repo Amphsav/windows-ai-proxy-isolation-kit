@@ -63,12 +63,18 @@ function Invoke-WatchdogBody {
             return 0
         }
         if (Test-ManualOffFlag) {
+            if (-not (Test-LocalLaunchBlockFlag)) {
+                try { Disable-LocalBrowserLaunchBlock | Out-Null } catch { }
+            }
             $existing = @(Get-GuardRuleNames)
             Write-GuardLog 'vpn-watchdog.log' ('manual-off rules=' + $existing.Count + ' hole-preserved')
             return 0
         }
         $age = Get-HandshakeAgeSeconds
         if (($null -ne $age) -and ($age -lt 150) -and (Test-TunnelIpAssigned)) {
+            if ($script:EnableLocalBrowserLaunchBlock -and (-not $script:SingleBrowserMode)) {
+                try { Enable-LocalBrowserLaunchBlock | Out-Null; Set-LocalLaunchBlockFlag } catch { }
+            }
             Write-GuardText 'fail-count.txt' '0'
             foreach ($name in @('pause-until.txt', 'tunnel-down-since.txt', 'paused-net-sig.txt')) {
                 $path = Join-Path $script:GuardDir $name
@@ -151,6 +157,7 @@ function Invoke-WatchdogBody {
             Write-GuardText 'paused-net-sig.txt' ([string]$net.Signature)
             Write-GuardText 'fail-count.txt' '0'
             try { Stop-AwgTunnelService } catch { }
+            try { Disable-LocalBrowserLaunchBlock | Out-Null } catch { }
             Write-GuardLog 'vpn-watchdog.log' ('circuit-paused-15m dead-tunnel-stopped wifi-alive ai-locked sig=' + [string]$net.Signature)
             return 0
         }

@@ -7,7 +7,7 @@
 #   - NEVER import a whole firewall policy (.wfw).
 #   - NEVER pin a dynamic VPN endpoint FQDN in hosts.
 
-$script:GuardVersion = 'v2.2.1-turnkey-safe'
+$script:GuardVersion = 'v2.3.0-turnkey-safe'
 $script:GuardDir = 'C:\ProgramData\VPN-Guard'
 $script:TunnelClient = 'Auto'
 $script:TunnelAdapter = 'wg-ai'
@@ -19,9 +19,14 @@ $script:ExpectedExitIp = ''
 $script:BlockedCountries = @('BY', 'RU', 'CN', 'HK', 'MO', 'IR', 'KP', 'SY', 'CU')
 $script:BackupPiaEnabled = $false
 $script:BackupPiaRegion = 'us-florida'
+$script:AiBrowserPaths = @()
+$script:LocalOnlyBrowserPaths = @()
+$script:SingleBrowserMode = $false
+$script:EnableLocalBrowserLaunchBlock = $true
+$script:AvProduct = 'WindowsDefender'
 $script:ExtraBlockedExePaths = @()
 $script:Piactl = 'C:\Program Files\Private Internet Access\piactl.exe'
-$script:V6BlockPrefixes = @('2000::/3', 'fc00::/7', 'fe80::/10', '::ffff:0:0/96', '64:ff9b::/96', '100::/64')
+$script:V6BlockPrefixes = @('2000::/3', 'fc00::/7', 'fe80::/10', '::ffff:0:0/96', '64:ff9b::/96', '64:ff9b:1::/48', '100::/64')
 
 # Load config.psd1 from script directory first, then GuardDir fallback
 $__cfgCandidates = @()
@@ -71,6 +76,21 @@ if ($null -ne $script:ConfigPath) {
         }
         if ($__cfg.ContainsKey('BackupPiaRegion') -and -not [string]::IsNullOrWhiteSpace([string]$__cfg.BackupPiaRegion)) {
             $script:BackupPiaRegion = [string]$__cfg.BackupPiaRegion
+        }
+        if ($__cfg.ContainsKey('AiBrowserPaths') -and $null -ne $__cfg.AiBrowserPaths) {
+            $script:AiBrowserPaths = @($__cfg.AiBrowserPaths | ForEach-Object { [string]$_ } | Where-Object { -not [string]::IsNullOrWhiteSpace($_) })
+        }
+        if ($__cfg.ContainsKey('LocalOnlyBrowserPaths') -and $null -ne $__cfg.LocalOnlyBrowserPaths) {
+            $script:LocalOnlyBrowserPaths = @($__cfg.LocalOnlyBrowserPaths | ForEach-Object { [string]$_ } | Where-Object { -not [string]::IsNullOrWhiteSpace($_) })
+        }
+        if ($__cfg.ContainsKey('SingleBrowserMode')) {
+            $script:SingleBrowserMode = [bool]$__cfg.SingleBrowserMode
+        }
+        if ($__cfg.ContainsKey('EnableLocalBrowserLaunchBlock')) {
+            $script:EnableLocalBrowserLaunchBlock = [bool]$__cfg.EnableLocalBrowserLaunchBlock
+        }
+        if ($__cfg.ContainsKey('AvProduct') -and -not [string]::IsNullOrWhiteSpace([string]$__cfg.AvProduct)) {
+            $script:AvProduct = [string]$__cfg.AvProduct
         }
         if ($__cfg.ContainsKey('ExtraBlockedExePaths') -and $null -ne $__cfg.ExtraBlockedExePaths) {
             $script:ExtraBlockedExePaths = @($__cfg.ExtraBlockedExePaths | ForEach-Object { [string]$_ } | Where-Object { -not [string]::IsNullOrWhiteSpace($_) })
@@ -514,7 +534,7 @@ function Get-AiExeTargets {
         'agy.exe', 'grok.exe', 'node.exe', 'python.exe', 'pythonw.exe',
         'uv.exe', 'uvx.exe', 'scrapling.exe', 'google-ads-mcp.exe', 'analytics-mcp.exe',
         'duckduckgo-mcp-server.exe', 'wikipedia-mcp.exe', 'cursor.exe', 'windsurf.exe',
-        'chatgpt.exe', 'gemini.exe'
+        'chatgpt.exe', 'gemini.exe', 'comet.exe'
     )
     function Add-Target {
         param([string]$Candidate, [switch]$AnyLeaf)
@@ -551,7 +571,10 @@ function Get-AiExeTargets {
     )
     foreach ($literal in $literals) { Add-Target $literal }
 
-    # User-supplied custom executable paths from config.psd1
+    # User-supplied AI browser paths & custom executable paths from config.psd1
+    foreach ($ab in @($script:AiBrowserPaths)) {
+        Add-Target $ab -AnyLeaf
+    }
     foreach ($extra in @($script:ExtraBlockedExePaths)) {
         Add-Target $extra -AnyLeaf
     }
@@ -569,6 +592,7 @@ function Get-AiExeTargets {
         (Join-Path $env:LOCALAPPDATA 'OpenAI'),
         (Join-Path $env:LOCALAPPDATA 'Cursor'),
         (Join-Path $env:LOCALAPPDATA 'Windsurf'),
+        (Join-Path $env:LOCALAPPDATA 'Perplexity'),
         (Join-Path $env:LOCALAPPDATA 'Microsoft\WinGet\Packages'),
         (Join-Path $env:LOCALAPPDATA 'Microsoft\WindowsApps')
     )
@@ -624,9 +648,19 @@ function Get-AiExeTargets {
             }
         }
     }
-    foreach ($pkgGlob in @('C:\Program Files\WindowsApps\OpenAI.Codex_*', 'C:\Program Files\WindowsApps\Claude_*')) {
+    foreach ($pkgGlob in @('C:\Program Files\WindowsApps\OpenAI.Codex_*', 'C:\Program Files\WindowsApps\OpenAI.ChatGPT*', 'C:\Program Files\WindowsApps\Claude_*', 'C:\Program Files\WindowsApps\AnthropicPBC.*')) {
         Get-Item -Path $pkgGlob -ErrorAction SilentlyContinue | ForEach-Object {
             Get-ChildItem -LiteralPath $_.FullName -Recurse -Depth 3 -Filter '*.exe' -File -ErrorAction SilentlyContinue | ForEach-Object {
+                $lk = $_.FullName.ToLowerInvariant()
+                if (-not $seen.ContainsKey($lk)) { $seen[$lk] = $true; $found.Add($_.FullName) | Out-Null }
+            }
+        }
+    }
+    # Lean network-runtime coverage for OpenAI.CodexPrimaryRuntime* (avoids 200+ local git/msys text tools)
+    $codexNetLeaves = @('node.exe','python.exe','pythonw.exe','codex.exe','claude.exe','curl.exe','git.exe','git-remote-https.exe','git-remote-http.exe','git-http-fetch.exe','git-http-push.exe','uv.exe','uvx.exe')
+    Get-Item -Path 'C:\Program Files\WindowsApps\OpenAI.CodexPrimaryRuntime*' -ErrorAction SilentlyContinue | ForEach-Object {
+        Get-ChildItem -LiteralPath $_.FullName -Recurse -Depth 5 -Filter '*.exe' -File -ErrorAction SilentlyContinue | ForEach-Object {
+            if ($codexNetLeaves -contains $_.Name.ToLowerInvariant()) {
                 $lk = $_.FullName.ToLowerInvariant()
                 if (-not $seen.ContainsKey($lk)) { $seen[$lk] = $true; $found.Add($_.FullName) | Out-Null }
             }
@@ -1326,4 +1360,203 @@ function Get-PhysicalNetworkState {
     $hex = ([System.BitConverter]::ToString($hash)).Replace('-', '').ToLowerInvariant()
     $sig = $hex.Substring(0, 16)
     return [pscustomobject]@{ HasGateway = $hasGw; HasInternet = $hasInet; Signature = $sig }
+}
+
+# === v2.3 Universal Local-Only Browser Isolation (WFP + IFEO FilterFullPath Launch Block) ===
+
+function Test-LocalLaunchBlockFlag {
+    return (Test-Path -LiteralPath (Join-Path $script:GuardDir 'rb-launch-block.on'))
+}
+
+function Set-LocalLaunchBlockFlag {
+    $path = Join-Path $script:GuardDir 'rb-launch-block.on'
+    [System.IO.File]::WriteAllText($path, "local_browser_launch_block_on`r`n", (New-Object System.Text.UTF8Encoding $false))
+}
+
+function Remove-LocalLaunchBlockFlag {
+    $path = Join-Path $script:GuardDir 'rb-launch-block.on'
+    if (Test-Path -LiteralPath $path) { Remove-Item -LiteralPath $path -Force -ErrorAction SilentlyContinue }
+}
+
+function Get-LocalOnlyBrowserTargets {
+    if ($script:SingleBrowserMode) { return @() }
+    $candidates = New-Object System.Collections.Generic.List[string]
+    foreach ($p in @($script:LocalOnlyBrowserPaths)) {
+        if (-not [string]::IsNullOrWhiteSpace($p)) { $candidates.Add($p) | Out-Null }
+    }
+    $found = New-Object System.Collections.Generic.List[string]
+    $seen = @{}
+    foreach ($candidate in $candidates) {
+        if (-not (Test-Path -LiteralPath $candidate)) { continue }
+        $item = Get-Item -LiteralPath $candidate -ErrorAction SilentlyContinue
+        if ($null -eq $item -or $item.PSIsContainer) { continue }
+        $full = $item.FullName
+        $low = $full.ToLowerInvariant()
+        if ($seen.ContainsKey($low)) { continue }
+        $seen[$low] = $true
+        $found.Add($full) | Out-Null
+        # Also include Firefox helper launchers & Yandex versioned browser.exe in sibling directory
+        $dir = $item.DirectoryName
+        if ($low -match 'firefox\.exe$') {
+            foreach ($helper in @('private_browsing.exe', 'desktop-launcher.exe', 'crashhelper.exe', 'crashreporter.exe', 'updater.exe')) {
+                $hp = Join-Path $dir $helper
+                if (Test-Path -LiteralPath $hp) {
+                    $hl = $hp.ToLowerInvariant()
+                    if (-not $seen.ContainsKey($hl)) { $seen[$hl] = $true; $found.Add($hp) | Out-Null }
+                }
+            }
+        }
+    }
+    return @($found)
+}
+
+function Get-LocalOnlyInteractiveTargets {
+    if ($script:SingleBrowserMode) { return @() }
+    $all = @(Get-LocalOnlyBrowserTargets)
+    $interactive = New-Object System.Collections.Generic.List[string]
+    $nonInteractive = @('crashhelper.exe', 'crashreporter.exe', 'updater.exe', 'service_update.exe', 'maintenanceservice.exe')
+    foreach ($p in $all) {
+        $leaf = [System.IO.Path]::GetFileName($p).ToLowerInvariant()
+        if ($nonInteractive -notcontains $leaf) { $interactive.Add($p) | Out-Null }
+    }
+    return @($interactive)
+}
+
+function Invoke-ApplyLocalOnlyBlock {
+    param([Parameter(Mandatory = $true)][string]$TunnelIp)
+    $targets = @(Get-LocalOnlyBrowserTargets)
+    if ($targets.Count -eq 0) { return 'LOCALONLY_SKIPPED targets=0' }
+    $plan = @(Get-HashedGuardNames -Targets $targets)
+    $desired = New-Object System.Collections.ArrayList
+    $keep = @{}
+    foreach ($item in $plan) {
+        $v4Name = 'VPN-Guard-LocalOnly-v4-' + $item.Hash
+        $v6Name = 'VPN-Guard-LocalOnly-v6-' + $item.Hash
+        [void]$desired.Add([pscustomobject]@{ Name = $v4Name; Program = $item.Program; Addrs = @($TunnelIp) })
+        [void]$desired.Add([pscustomobject]@{ Name = $v6Name; Program = $item.Program; Addrs = @($script:V6BlockPrefixes) })
+        $keep[$v4Name] = $true
+        $keep[$v6Name] = $true
+    }
+    $cim = $null
+    try {
+        $cim = New-CimSession
+        $rules = @(Get-NetFirewallRule -CimSession $cim -Group 'VPN-Guard-LocalOnly' -ErrorAction SilentlyContinue)
+        $byName = @{}
+        foreach ($r in $rules) { $byName[[string]$r.Name] = $r }
+        foreach ($want in $desired) {
+            $rName = [string]$want.Name
+            if ($byName.ContainsKey($rName)) {
+                Remove-NetFirewallRule -CimSession $cim -Name $rName -ErrorAction SilentlyContinue
+            }
+            New-NetFirewallRule -CimSession $cim -Name $rName -DisplayName $rName -Group 'VPN-Guard-LocalOnly' -Direction Outbound -Action Block -Profile Any -Program ([string]$want.Program) -LocalAddress @($want.Addrs) -Enabled True -ErrorAction Stop | Out-Null
+        }
+        foreach ($r in $rules) {
+            if (-not $keep.ContainsKey([string]$r.Name)) {
+                Remove-NetFirewallRule -CimSession $cim -Name ([string]$r.Name) -ErrorAction SilentlyContinue
+            }
+        }
+    } finally {
+        if ($null -ne $cim) { Remove-CimSession $cim }
+    }
+    return ('LOCALONLY_APPLIED targets=' + $targets.Count + ' rules=' + $keep.Count)
+}
+
+function Stop-LocalOnlyBrowsers {
+    $targets = @(Get-LocalOnlyBrowserTargets)
+    if ($targets.Count -eq 0) { return }
+    $targetSet = @{}
+    foreach ($t in $targets) { $targetSet[$t.ToLowerInvariant()] = $true }
+    $procs = @(Get-CimInstance -ClassName Win32_Process -ErrorAction SilentlyContinue)
+    foreach ($proc in $procs) {
+        $p = [string]$proc.ExecutablePath
+        if ([string]::IsNullOrWhiteSpace($p)) { continue }
+        if ($targetSet.ContainsKey($p.ToLowerInvariant())) {
+            try { Stop-Process -Id $proc.ProcessId -Force -ErrorAction SilentlyContinue } catch { }
+        }
+    }
+}
+
+function Enable-LocalBrowserLaunchBlock {
+    if ($script:SingleBrowserMode -or (-not $script:EnableLocalBrowserLaunchBlock)) {
+        return 'IFEO_LOCAL_SKIPPED'
+    }
+    $targets = @(Get-LocalOnlyInteractiveTargets)
+    if ($targets.Count -eq 0) { return 'IFEO_LOCAL_SKIPPED targets=0' }
+    $vbsPath = Join-Path $script:GuardDir 'local-browser-blocked.vbs'
+    if (-not (Test-Path -LiteralPath $vbsPath)) {
+        $vbs = @(
+            'Option Explicit',
+            'On Error Resume Next',
+            'Dim sh, user, msg',
+            'Set sh = CreateObject("WScript.Shell")',
+            'user = UCase(sh.ExpandEnvironmentStrings("%USERNAME%"))',
+            'If user <> "" And user <> "SYSTEM" And Right(user, 1) <> "$" Then',
+            '  msg = "This local-only browser is blocked while your AI VPN tunnel is ON to prevent mixing home traffic with your dedicated VPN IP." & vbCrLf & vbCrLf & "Click VPN OFF on Desktop to close AI tools and unlock local browsers immediately."',
+            '  sh.Popup msg, 12, "VPN-Guard: Proxy ON", 48',
+            'End If',
+            'WScript.Quit 1'
+        ) -join "`r`n"
+        [System.IO.File]::WriteAllText($vbsPath, $vbs + "`r`n", [System.Text.Encoding]::Unicode)
+    }
+    # Intentionally omit //B so WshShell.Popup displays a clear explanation to the user.
+    $debuggerCmd = 'C:\Windows\System32\wscript.exe "' + $vbsPath + '"'
+    $roots = @(
+        'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Image File Execution Options',
+        'HKLM:\SOFTWARE\WOW6432Node\Microsoft\Windows NT\CurrentVersion\Image File Execution Options'
+    )
+    $applied = 0
+    foreach ($full in $targets) {
+        $leaf = [System.IO.Path]::GetFileName($full)
+        $subName = 'vpnguard_' + (Get-PathHash12 $full).Substring(0, 8)
+        foreach ($root in $roots) {
+            if (-not (Test-Path -LiteralPath $root)) { continue }
+            $exeKey = Join-Path $root $leaf
+            if (Test-Path -LiteralPath $exeKey) {
+                $existingDbg = (Get-ItemProperty -LiteralPath $exeKey -Name 'Debugger' -ErrorAction SilentlyContinue).Debugger
+                if (-not [string]::IsNullOrWhiteSpace([string]$existingDbg)) {
+                    Write-GuardLog 'vpn-toggle.log' ('WARN third-party IFEO Debugger on ' + $leaf + '; skipping IFEO')
+                    continue
+                }
+            }
+            $subKey = Join-Path $exeKey $subName
+            New-Item -Path $subKey -Force -ErrorAction Stop | Out-Null
+            New-ItemProperty -Path $exeKey -Name 'UseFilter' -Value 1 -PropertyType DWord -Force -ErrorAction Stop | Out-Null
+            New-ItemProperty -Path $subKey -Name 'FilterFullPath' -Value $full -PropertyType String -Force -ErrorAction Stop | Out-Null
+            New-ItemProperty -Path $subKey -Name 'Debugger' -Value $debuggerCmd -PropertyType String -Force -ErrorAction Stop | Out-Null
+            New-ItemProperty -Path $subKey -Name 'VPNGuardRb' -Value 1 -PropertyType DWord -Force -ErrorAction Stop | Out-Null
+        }
+        $applied++
+    }
+    return ('IFEO_LOCAL_ENABLED targets=' + $applied)
+}
+
+function Disable-LocalBrowserLaunchBlock {
+    Remove-LocalLaunchBlockFlag
+    $roots = @(
+        'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Image File Execution Options',
+        'HKLM:\SOFTWARE\WOW6432Node\Microsoft\Windows NT\CurrentVersion\Image File Execution Options'
+    )
+    $removed = 0
+    foreach ($root in $roots) {
+        if (-not (Test-Path -LiteralPath $root)) { continue }
+        foreach ($exeKey in @(Get-ChildItem -LiteralPath $root -ErrorAction SilentlyContinue)) {
+            $ours = @(Get-ChildItem -LiteralPath $exeKey.PSPath -ErrorAction SilentlyContinue | Where-Object {
+                ($_.PSChildName -like 'vpnguard_*') -or ((Get-ItemProperty -LiteralPath $_.PSPath -Name 'VPNGuardRb' -ErrorAction SilentlyContinue).VPNGuardRb -eq 1)
+            })
+            if ($ours.Count -eq 0) { continue }
+            foreach ($sub in $ours) {
+                Remove-Item -LiteralPath $sub.PSPath -Recurse -Force -ErrorAction SilentlyContinue
+                $removed++
+            }
+            $remSubs = @(Get-ChildItem -LiteralPath $exeKey.PSPath -ErrorAction SilentlyContinue)
+            if ($remSubs.Count -eq 0) {
+                Remove-ItemProperty -LiteralPath $exeKey.PSPath -Name 'UseFilter' -ErrorAction SilentlyContinue
+                $props = (Get-Item -LiteralPath $exeKey.PSPath -ErrorAction SilentlyContinue).Property
+                if (($null -eq $props) -or (@($props).Count -eq 0)) {
+                    Remove-Item -LiteralPath $exeKey.PSPath -Force -ErrorAction SilentlyContinue
+                }
+            }
+        }
+    }
+    return ('IFEO_LOCAL_DISABLED removed=' + $removed)
 }

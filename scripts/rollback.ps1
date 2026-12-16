@@ -12,6 +12,8 @@ if (Get-Variable -Name PSNativeCommandUseErrorActionPreference -ErrorAction Sile
 
 if ($MyInvocation.InvocationName -eq '.') { return }
 
+# Step 0 (BEFORE Disable-GuardTasks and BEFORE mutex): always release IFEO local-browser launch-block
+try { $ifeoOff = Disable-LocalBrowserLaunchBlock; Write-GuardLog 'vpn-toggle.log' ('ROLLBACK pre-mutex ' + $ifeoOff) } catch { }
 Set-ManualOffFlag
 Write-GuardLog 'vpn-toggle.log' 'ROLLBACK flag set'
 $disabled = Disable-GuardTasks

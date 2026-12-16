@@ -35,12 +35,17 @@ function Test-DirectWifiHealthy {
 function Invoke-ToggleOn {
     Invoke-EnsureOutboundAllow | Out-Null
     Clear-WatchdogStateFiles
+    if (-not $SkipKillProcesses) {
+        Stop-LocalOnlyBrowsers
+    }
     if ($script:BackupPiaEnabled -or (Test-Path -LiteralPath $script:Piactl)) {
         Stop-PiaSoft
     }
     if (-not (Test-AiBlockLockedToIp -ExpectedIp $script:TunnelIp)) {
         Invoke-LockAwgRules | Out-Null
     }
+    Invoke-ApplyLocalOnlyBlock -TunnelIp $script:TunnelIp | Out-Null
+    Enable-LocalBrowserLaunchBlock | Out-Null
     $restartedOnce = $false
     try {
         $svc = Get-Service -Name $script:TunnelService -ErrorAction SilentlyContinue
@@ -57,6 +62,7 @@ function Invoke-ToggleOn {
         }
     } catch {
         Set-ManualOffFlag
+        try { Disable-LocalBrowserLaunchBlock | Out-Null } catch { }
         try { Stop-AwgTunnelService } catch { }
         Write-GuardLog 'vpn-toggle.log' ('ON start-failed tunnel-stopped wifi-alive err=' + $_.Exception.Message)
         Write-Output 'ON FAILED: tunnel stopped so Wi-Fi/Edge stay alive; AI+Chrome remain locked.'
@@ -91,6 +97,7 @@ function Invoke-ToggleOn {
     }
     if (-not $confirmed) {
         Set-ManualOffFlag
+        try { Disable-LocalBrowserLaunchBlock | Out-Null } catch { }
         try { Stop-AwgTunnelService } catch { }
         Write-GuardLog 'vpn-toggle.log' ('ON failed-safe ' + $lastPublic + ' expected=' + $script:ExpectedLoc + ' tunnel-stopped wifi-alive')
         Write-Output ('ON NOT CONFIRMED (' + $lastPublic + ', expected loc=' + $script:ExpectedLoc + '): tunnel stopped so Wi-Fi/Edge stay alive; AI+Chrome remain locked.')
@@ -98,12 +105,14 @@ function Invoke-ToggleOn {
     }
     Clear-DnsClientCache -ErrorAction SilentlyContinue
     Remove-ManualOffFlag
+    Set-LocalLaunchBlockFlag
     Clear-WatchdogStateFiles
     Write-GuardLog 'vpn-toggle.log' ('ON confirmed ' + $lastPublic + ' hole=' + $script:TunnelIp)
     Write-Output ('OK: ' + $lastPublic + ' (AI+Chrome active through ' + $script:ExpectedLoc + ' tunnel)')
 }
 
 function Invoke-ToggleOff {
+    try { Disable-LocalBrowserLaunchBlock | Out-Null } catch { }
     Set-ManualOffFlag
     Invoke-EnsureOutboundAllow | Out-Null
     Clear-WatchdogStateFiles
@@ -166,6 +175,9 @@ function Invoke-ToggleBackup {
     }
     $mode = Get-AddressMode
     $applied = Invoke-ApplyAiBlock -AllowIp $allow -Mode $mode
+    Invoke-ApplyLocalOnlyBlock -TunnelIp $allow | Out-Null
+    Enable-LocalBrowserLaunchBlock | Out-Null
+    Set-LocalLaunchBlockFlag
     Clear-DnsClientCache -ErrorAction SilentlyContinue
     Write-GuardLog 'vpn-toggle.log' ('BACKUP confirmed ' + $public + ' ' + $applied)
     Write-Output ('BACKUP OK (PIA): ' + $public)
