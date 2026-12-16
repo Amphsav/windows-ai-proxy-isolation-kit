@@ -1,142 +1,132 @@
-# Windows AI Proxy & VPN Egress Isolation Kit (`Variant B`)
+# Windows AI Proxy & VPN Egress Isolation Kit (`Variant B` · v2.3)
 
-> **Turnkey, non-bricking App-Scoped Kill Switch (WireGuard & AmneziaWG), automated Windows 10/11 OS hygiene, packet-level `pktmon` zero-leak proof, AI Setup Master Prompt, and two-layer audit checklists for workstations running AI platforms (Claude, ChatGPT/Codex, Gemini, OpenCode, Grok).**
+<p align="center">
+  <strong>🇺🇸 English</strong> &nbsp;|&nbsp;
+  <a href="README.ru.md">🇷🇺 Русский</a> &nbsp;|&nbsp;
+  <a href="README.zh-CN.md">🇨🇳 中文</a>
+</p>
 
-[Быстрый старт с ИИ (10 мин)](#путь-1-настроить-всё-с-ии-ассистентом-за-10-минут-рекомендуется) | [Ручной старт (4 шага)](#путь-2-ручная-настройка-за-4-шага-powershell-от-администратора) | [Архитектура Variant B](#архитектура-variant-b-почему-не-глобальный-block) | [Все файлы](#структура-репозитория) | [English Summary](#english-summary)
+<p align="center">
+  <img src="https://img.shields.io/badge/Platform-Windows%2010%20%2F%2011-0078D6?style=flat-square&logo=windows" alt="Windows 10/11" />
+  <img src="https://img.shields.io/badge/PowerShell-5.1%2B-5391FE?style=flat-square&logo=powershell" alt="PowerShell 5.1+" />
+  <img src="https://img.shields.io/badge/Tunnel-AmneziaWG%20%7C%20WireGuard-88171A?style=flat-square" alt="AmneziaWG and WireGuard" />
+  <img src="https://img.shields.io/badge/Release-v2.3-2EA043?style=flat-square" alt="Release v2.3" />
+  <img src="https://img.shields.io/badge/License-MIT-blue?style=flat-square" alt="MIT License" />
+</p>
 
----
-
-## О проекте
-
-Когда VPN или прокси установлен **напрямую на Windows 10/11 ПК** (а не на аппаратном роутере), стандартные советы из интернета часто приводят к одной из двух крайностей:
-1. **Слишком мягкая защита** — утечки родного IP через IPv6 Happy Eyeballs, UDP/443 QUIC, WebRTC, параллельный DNS Windows (SMHNR), Google DNS (`8.8.8.8` с EDNS Client Subnet), Modern Standby S0, фоновые CLI/MCP-процессы (`.local\bin\claude.exe`, MSIX `OpenAI.Codex`, `opencode.exe`) или антивирусный HTTPS MITM.
-2. **Слишком агрессивный глобальный Kill Switch** (`DefaultOutboundAction = Block` + отключение встроенных правил `CoreNet-*` + триггеры на события Брандмауэра `EventID 2071/2073`) — **на практике ломает DNS/NLA и «окирпичивает» сеть Windows** вплоть до переустановки ОС.
-
-Этот проект решает обе проблемы сразу через проверенную архитектуру **App-Scoped Kill Switch (`Variant B`)**:
-- **Ноль утечек для ИИ-приложений, рабочего Chrome и MCP-рантаймов:** персистентные правила Windows Firewall `Action = Block` привязывают конкретные бинарники к внутреннему IP виртуального туннеля (плюс loopback `127.0.0.0/8` и `::1`). При падении туннеля, холодном старте, выходе из сна или нажатии **`VPN OFF`** пакеты ИИ и Chrome мгновенно режутся ядром ОС с `WinError 10013` / `EACCES` (**0 пакетов на физическом адаптере**, проверяется встроенным `scripts/test-zero-leak-pktmon.ps1`).
-- **Windows и обычный интернет физически не могут сломаться:** `DefaultOutboundAction` всегда остаётся в штатном `Allow`, ни одно встроенное правило `CoreNet-*` не отключается. При нажатии **`VPN OFF`** (или срабатывании Circuit-Breaker сторожа при падении VPN-сервера) ИИ-процессы и рабочий Chrome автоматически закрываются и остаются запертыми, а обычный браузер (Microsoft Edge для локальных банков) и системные службы (`Dnscache`, `Dhcp`, `NlaSvc`) работают без перебоев.
-- **Универсальность:** поддерживает **как AmneziaWG 3.x**, так и **обычный WireGuard**, любую страну выхода (`US`, `DE`, `NL`, `GB`, `CA`, `PL` и др.) и любые пользовательские пути к `.exe` через `config.psd1`.
-- **Изоляция скраперов (fail-closed):** готовые шаблоны обёрток (`scripts/scrapers/`) для изоляции автоматизированных браузеров/скраперов (`cloakbrowser`, `Scrapling`) на отдельный вторичный прокси, чтобы скрапинг не портил репутацию основного чистого резидентского IP.
-- **Устойчивость v2.2.1 (без зависаний Mutex и с умным Circuit-Breaker при смене Wi-Fi):** инкрементальное обновление правил Брандмауэра одной CIM-сессией (`Set-NetFirewallAddressFilter` — секунды вместо 9 минут), полная проверка всех правил в `Test-AiBlockLockedToIp` (с учётом режима `ranges`/`cidr`), умный сторож с анти-флаппинг сбросом 15-минутной паузы при подключении к новой стабильной сети и исправленным `CalendarTrigger` (без `StopAtDurationEnd`), авто-рестарт «зависшего» туннеля после сна S0, `SleepKill` без задержки (`PT0S`, `StopOnIdleEnd=false`), чистая переустановка службы в `install.ps1` при смене `.conf`, покрытие платформенных бинарей OpenCode CLI + `GoogleUpdater`, и защита от автозапуска/тихих обновлений браузеров (`RestartApps=0`, `DisableAutomaticRestartSignOn=1`, `BackgroundModeEnabled=0`, `UpdateDefault=2`, `-UseDhcpWifiDns`).
+> **A turnkey, non-bricking App-Scoped Kill Switch for Windows 10/11 workstations running WireGuard or AmneziaWG.** Pins AI desktop apps, CLIs, MCP runtimes, and your chosen AI browser strictly to the VPN tunnel (`0` leaked packets proven via `pktmon`), prevents accidental launches of local-only browsers while VPN is ON via Windows IFEO (`FilterFullPath`), fixes IPv6 / WebRTC / DNS / Modern Standby S0 leaks, and **never breaks Windows DNS, NLA, or Wi-Fi** when the tunnel drops.
 
 ---
 
-## Что нужно перед стартом
-1. ПК на **Windows 10 / 11** с правами Администратора.
-2. Готовый файл конфигурации **`.conf`** (AmneziaWG или WireGuard — крайне желательно **выделенный 1-к-1 резидентский IP**, а не массовый датацентр).
-3. Установленный клиент [AmneziaWG 3.x](https://github.com/amnezia-vpn/amneziawg-windows-client/releases) *(если в `.conf` есть параметры обфускации `Jc/S1/S2/H1..H4` — строго AmneziaWG)* или официальный [WireGuard for Windows](https://www.wireguard.com/install/).
+## Who Is This For (and Who Is It Not For)?
+
+- ✅ **Built for:** Windows 10/11 users (including **Windows 11 Home**) with their own **AmneziaWG 3.x** or **WireGuard** `.conf` file who want rock-solid network egress isolation for **Claude, ChatGPT/Codex, Gemini/Antigravity, OpenCode, Grok, Perplexity Comet**, and MCP toolchains — with **any browser setup** (single or multi-browser) and **any antivirus** (Windows Defender, Kaspersky, ESET, Avast, AVG, Bitdefender, Dr.Web, Norton, AdGuard).
+- ❌ **Not for:** Payment/billing manipulation, document spoofing, CAPTCHA automation, or reckless global `DefaultOutboundAction = Block` firewall scripts that brick Windows networking.
 
 ---
 
-## Путь 1: Настроить всё с ИИ-ассистентом за 10 минут (рекомендуется)
-
-Если у тебя уже есть любой ИИ-ассистент с доступом к терминалу (Claude Code, Grok CLI, Codex CLI, OpenCode, Gemini CLI, Antigravity, Cursor):
-1. Скачай этот репозиторий на ПК (например, в `C:\Tools\windows-ai-proxy-isolation-kit`).
-2. Запусти своего ИИ-ассистента **от имени Администратора**.
-3. Открой **[docs/AI-SETUP-MASTER-PROMPT-RU.md](docs/AI-SETUP-MASTER-PROMPT-RU.md)**, заполни **4 строчки** вверху (путь к твоему `.conf`, страну/часовой пояс из готовой таблицы, имя рабочего профиля Chrome) и отправь промпт ИИ.
-4. ИИ пройдёт **7 безопасных фаз с подтверждением после каждого шага**: проверит `.conf` в `-DryRun` → поднимет туннель и Kill Switch (`install.ps1`) → закроет все системные утечки Windows (`apply-os-hygiene.ps1`) → докажет нулевую утечку пакетов (`test-zero-leak-pktmon.ps1`) → прогонит Read-Only аудит → выдаст тебе 3-минутную ручную проверку в браузере.
-
----
-
-## Путь 2: Ручная настройка за 4 шага (PowerShell от Администратора)
-
-Открой **PowerShell от имени Администратора** в папке скачанного репозитория:
-
-### Шаг 1. Проверь `.conf` без изменений в системе (`-DryRun`)
-```powershell
-powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\scripts\install.ps1 `
-  -ConfPath "C:\path\to\your-vpn.conf" -ExpectedLoc US -TunnelName wg-ai -DryRun
-```
-
-### Шаг 2. Установи туннель, App-Scoped Kill Switch, сторожа и безопасные кнопки на Рабочий стол
-```powershell
-powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\scripts\install.ps1 `
-  -ConfPath "C:\path\to\your-vpn.conf" -ExpectedLoc US -TunnelName wg-ai
-```
-*(Подставь свою страну выхода вместо `US`, например `DE`, `NL`, `GB`, `CA`. Установщик сам определит AmneziaWG/WireGuard, скопирует скрипты в защищённую от записи `C:\ProgramData\VPN-Guard\`, закроет `.conf` через `icacls` строго на `SYSTEM` + `Администраторы`, поднимет службу туннеля, проверит живой выход `loc=US`, применит правила `LockTunnel` и создаст 3 ярлыка на Рабочем столе.)*
-
-### Шаг 3. Примени системную гигиену Windows 10/11 и докажи `0` утечек (`pktmon`)
-```powershell
-# 3a. Предпросмотр (-DryRun) и применение гигиены ОС (подбери -Timezone и -GeoId под страну своего прокси!):
-powershell.exe -NoProfile -ExecutionPolicy Bypass -File "C:\ProgramData\VPN-Guard\apply-os-hygiene.ps1" `
-  -All -Timezone "Eastern Standard Time" -GeoId 244
-
-# 3b. Пакетное доказательство нулевой утечки при выключенном туннеле (Wi-Fi/Edge остаётся живым!):
-powershell.exe -NoProfile -ExecutionPolicy Bypass -File "C:\ProgramData\VPN-Guard\test-zero-leak-pktmon.ps1"
-```
-
-### Шаг 4. Проверь глазами в браузере ДО входа в аккаунты ИИ (3 минуты)
-- Пройди 6 простых пунктов из **[docs/MANUAL-VERIFICATION-GUIDE-RU.md](docs/MANUAL-VERIFICATION-GUIDE-RU.md)** (IPv6, время, очистка старых кук `claude.ai`/`chatgpt.com`, `ipleak.net`, `browserleaks.com/webrtc`, `policies.google.com/terms`, замок TLS без антивирусного MITM).
-- При желании прогони глубокий независимый Read-Only аудит через быструю модель по **[docs/AI-AGENT-READONLY-AUDIT-PROMPT-RU.md](docs/AI-AGENT-READONLY-AUDIT-PROMPT-RU.md)**.
-
----
-
-## Архитектура Variant B (почему не глобальный `Block`)
+## Architecture (`Variant B` — App-Scoped Kill Switch + IFEO Browser Isolation)
 
 ```mermaid
 flowchart TD
-    A["Windows 10/11 ПК<br/>DefaultOutboundAction = Allow (ОС не сломается)"] --> B{"VPN-туннель (AmneziaWG / WireGuard)<br/>поднят и проверен?"}
-    B -- "ДА (Tunnel IP активен)" --> C["ИИ-клиенты, рабочий Chrome, Node/Python/MCP<br/>→ выходят СТРОГО через туннель"]
-    B -- "ДА (вторичный контур)" --> D["Скраперы (fail-closed)<br/>→ только через отдельный прокси"]
-    B -- "НЕТ (сбой / сон S0 / VPN OFF)" --> E["Персистентные правила Action=Block (IPv4 + 6 префиксов IPv6)<br/>→ 0 пакетов от ИИ/Chrome на физ. адаптере"]
-    B -- "НЕТ (VPN OFF)" --> F["Microsoft Edge / локальные банки / службы ОС<br/>→ работают на прямом IP без поломки сети"]
+    A["Windows 10/11 Workstation<br/>DefaultOutboundAction = Allow (OS & Wi-Fi never brick)"] --> B{"VPN Tunnel (AmneziaWG / WireGuard)<br/>Up & Exit Country Verified?"}
+    B -- "YES (Proxy ON)" --> C["AI Apps, CLI, MCP, AI Browser<br/>Pinned strictly to Tunnel IPv4 + loopback"]
+    B -- "YES (Proxy ON)" --> D["Local-Only Browsers (Firefox / Yandex / etc.)<br/>Launch blocked via IFEO FilterFullPath + WFP LocalOnly"]
+    B -- "YES (Optional)" --> E["Scrapers (Fail-Closed)<br/>Routed via separate secondary proxy"]
+    B -- "NO (Drop / S0 Sleep / VPN OFF / Circuit-Breaker)" --> F["Persistent WFP Action=Block (IPv4 + 7 IPv6 prefixes)<br/>0 packets from AI/Chrome leave physical NIC"]
+    B -- "NO (VPN OFF / Rollback)" --> G["IFEO Released Instantly → Edge & Local Browsers<br/>work normally on direct Wi-Fi"]
 ```
 
-### 5 критических антипаттернов Windows, которых мы избегаем (из реального постмортема)
-Подробный разбор см. в [docs/ARCHITECTURE-AND-POSTMORTEM-LESSONS-RU.md](docs/ARCHITECTURE-AND-POSTMORTEM-LESSONS-RU.md):
-1. Никогда не ставить глобальный `DefaultOutboundAction = Block` и не отключать встроенные правила `CoreNet-*`.
-2. Никогда не вешать триггер Планировщика на события Брандмауэра (`EventID 2071/2073`) — сам WireGuard/AmneziaWG генерирует `2071`, вызывая бесконечный шторм рестартов.
-3. Никогда не пинить динамический FQDN-эндпоинт в `hosts` под блоком DNS.
-4. Всегда использовать общий `Mutex` (`Global\VPNGuardLock`), хранить `.cmd`-кнопки в защищённой от записи `C:\ProgramData\VPN-Guard\` (а на Рабочий стол выносить только `.lnk`-ярлыки — защита от локального EoP) и закрывать `.conf` через `icacls` по SID (`*S-1-5-18`, `*S-1-5-32-544`).
-5. В аварийном откате (`rollback.ps1`) сначала ставить `manual_off.flag`, отключать задачи, брать `Mutex`, **закрывать ИИ + Chrome**, и только потом удалять правила со своим префиксом `VPN-Guard-*` (без `netsh advfirewall import`).
+### Comparison: Global Outbound Block vs. `Variant B` (This Kit) vs. Hardware Router
+
+| Capability | Global `DefaultOutboundAction = Block` | **This Kit (`Variant B` v2.3)** | Hardware OpenWrt / GL.iNet Router |
+|---|---|---|---|
+| **When VPN drops or wakes from S0 sleep** | Frequently breaks `Dnscache` / `NlaSvc` / Wi-Fi | AI apps & AI browser stay locked (`0` leaked packets); Edge & Windows stay online | Whole LAN stops; PC OS unaffected |
+| **IPv6 leak protection** | Often misses Happy Eyeballs or breaks `::1` | 7 IPv6 prefixes per exe (`2000::/3`..`64:ff9b:1::/48`) + physical NIC `ms_tcpip6` OFF (`::1` intact) | Closed at LAN gateway |
+| **Local-only browser separation** | All-or-nothing | WFP LocalOnly + reversible IFEO `FilterFullPath` launch-block on `VPN ON`; instant unlock on `VPN OFF` | Separate VLAN/SSID needed |
+| **Emergency rollback** | Importing `.wfw` often corrupts Windows Firewall | `rollback.ps1` removes IFEO pre-mutex + only `VPN-Guard-*` rules | Bypass router cable |
+| **WSL2 / Hyper-V / Mobile Phone** | Not covered | Honest boundary (host exe-scoped only) | Covers Ethernet; not phone on home Wi-Fi |
+| **Setup complexity** | High risk on Windows Home | 10-min AI Master Prompt or 4 PowerShell commands | Extra hardware required |
 
 ---
 
-## Структура репозитория
+## Quick Start — Option 1: 10-Minute Setup with Any AI Assistant (Recommended)
 
-| Путь | Назначение |
+Works with **Claude Code, Grok CLI, Codex CLI, OpenCode, Gemini CLI, Antigravity, Cursor**:
+1. Download or clone this repository (e.g., to `C:\Tools\windows-ai-proxy-isolation-kit`).
+2. Launch your AI assistant **as Administrator**.
+3. Open **[docs/AI-SETUP-MASTER-PROMPT-EN.md](docs/AI-SETUP-MASTER-PROMPT-EN.md)** *(also in [Русский](docs/AI-SETUP-MASTER-PROMPT-RU.md) / [中文](docs/AI-SETUP-MASTER-PROMPT-ZH.md))*, fill the 6-line User Card, and send it.
+4. The assistant starts with **Phase 0a** (interactive browser role & antivirus interview — supports multi-browser and single-browser setups), validates your `.conf` in `-DryRun`, installs the tunnel & Kill Switch, applies Windows hygiene, proves `0` leaks with `pktmon`, and gives you a 3-minute visual checklist.
+
+---
+
+## Quick Start — Option 2: Manual Setup in 4 Steps (Elevated PowerShell)
+
+```powershell
+# Step 1. Dry-run validation of your .conf (makes zero system changes)
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\scripts\install.ps1 `
+  -ConfPath "C:\path\to\your-vpn.conf" -ExpectedLoc US -TunnelName wg-ai -DryRun
+
+# Step 2. Install tunnel service, App-Scoped Kill Switch, watchdog & non-EoP Desktop .lnk shortcuts
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\scripts\install.ps1 `
+  -ConfPath "C:\path\to\your-vpn.conf" -ExpectedLoc US -TunnelName wg-ai
+
+# Step 3. Apply Windows 10/11 OS hygiene (add -UseDhcpWifiDns for traveling laptops/hotels/hotspots)
+# Note: Windows GeoId (244 for US) is NOT Chrome's countryid_at_install (21843 for US)!
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File "C:\ProgramData\VPN-Guard\apply-os-hygiene.ps1" `
+  -All -Timezone "Eastern Standard Time" -GeoId 244
+
+# Step 4. Run packet-level pktmon zero-leak proof (verifies 0 leaked packets while Wi-Fi stays alive)
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File "C:\ProgramData\VPN-Guard\test-zero-leak-pktmon.ps1"
+```
+
+Then run the 3-minute human verification in **[docs/MANUAL-CHECKLIST-EN.md](docs/MANUAL-CHECKLIST-EN.md)** before signing into AI platforms.
+
+---
+
+## Frequently Asked Questions (FAQ)
+
+### Why does a WireGuard kill switch break Windows DNS and Wi-Fi?
+Standard guides set Windows Firewall `DefaultOutboundAction = Block`, disable built-in `CoreNet-*` rules, or attach Task Scheduler triggers to firewall `EventID 2071/2073`. When the VPN drops or wakes from Modern Standby S0, `Dnscache`, DHCP, and `NlaSvc` cannot resolve the VPN endpoint or renew Wi-Fi, causing a permanent lockout. `Variant B` leaves `DefaultOutboundAction = Allow` and blocks only specific AI/browser executables outside the tunnel IP.
+
+### Does turning off IPv6 on Windows 11 break localhost (`::1`) or MCP servers?
+Not when done properly. Setting `DisabledComponents = 0xFF` in the registry breaks loopback `::1` and local MCP/Node tooling. This kit disables `ms_tcpip6` binding only on physical Wi-Fi/Ethernet adapters (leaving loopback intact) and adds 7 targeted IPv6 WFP block prefixes (`2000::/3`, `fc00::/7`, `fe80::/10`, `::ffff:0:0/96`, `64:ff9b::/96`, `64:ff9b:1::/48`, `100::/64`) that exclude `::1`.
+
+### How do I test a WebRTC leak without installing a browser extension?
+Apply native Chromium/Edge policies (`WebRtcIPHandling = disable_non_proxied_udp` in Chrome; `WebRtcLocalhostIpHandling = disable_non_proxied_udp` in Edge — handled by `apply-os-hygiene.ps1`), verify them at `chrome://policy` or `edge://policy`, and open `https://browserleaks.com/webrtc` to confirm `No Leak`. Third-party "anti-detect" or WebRTC extensions are unnecessary and add detectable browser fingerprints.
+
+### What is an app-scoped VPN kill switch?
+Instead of blocking all outbound traffic on the entire operating system, an app-scoped kill switch creates persistent Windows Filtering Platform (`WFP`) `Action = Block` rules bound to specific executable paths (`chrome.exe`, `claude.exe`, `codex.exe`, `node.exe`, `python.exe`, etc.) for every local IP address *except* the VPN tunnel IP and loopback `127.0.0.0/8`. If the tunnel disappears, the kernel instantly rejects packets from those apps (`WinError 10013` / `EACCES`) while Windows and fallback browsers keep working.
+
+### Why can Firefox or Yandex still leak if only `chrome.exe` is firewalled?
+Because app-scoped rules match specific executable paths. In `v2.3`, configure `LocalOnlyBrowserPaths` in `config.psd1`: while VPN is ON, those local browsers are blocked both from tunnel egress (WFP `VPN-Guard-LocalOnly`) and from launching at all via Windows IFEO (`UseFilter = 1` + `FilterFullPath` + `VPNGuardRb = 1`), and are automatically unlocked on `VPN OFF`, Circuit-Breaker pause, or `rollback.ps1`.
+
+---
+
+## Repository Map
+
+| File | Description |
 |---|---|
-| [docs/AI-SETUP-MASTER-PROMPT-RU.md](docs/AI-SETUP-MASTER-PROMPT-RU.md) | **Главный мастер-промпт для ИИ:** пошаговая настройка с нуля по одному `.conf` (7 фаз, таблица часовых поясов/GeoId, все запреты). |
-| [docs/CHECKLIST-HUMAN-AND-AI-RU.md](docs/CHECKLIST-HUMAN-AND-AI-RU.md) | Полная сводная инструкция и универсальный чек-лист маркеров (Уровни 1–4: сеть, ОС, TLS/MITM, браузер, границы Tier 4) простым языком. |
-| [docs/AI-AGENT-READONLY-AUDIT-PROMPT-RU.md](docs/AI-AGENT-READONLY-AUDIT-PROMPT-RU.md) | Готовый детерминированный Read-Only промпт (7 блоков PowerShell + Шаг 8 `MANUAL`) для аудита ПК через быстрые ИИ-агенты (Flash-класс). |
-| [docs/MANUAL-VERIFICATION-GUIDE-RU.md](docs/MANUAL-VERIFICATION-GUIDE-RU.md) | Пошаговая памятка для человека на 3 минуты без жаргона: как глазами проверить IPv6, время, куки, DNS, WebRTC и замок TLS. |
-| [docs/ARCHITECTURE-AND-POSTMORTEM-LESSONS-RU.md](docs/ARCHITECTURE-AND-POSTMORTEM-LESSONS-RU.md) | Разбор 5 фатальных ошибок софтового Kill Switch на Windows 10/11 и математика Variant B. |
-| [scripts/install.ps1](scripts/install.ps1) | **Установщик «под ключ»:** валидация `.conf` (`-DryRun`), автоопределение AmneziaWG/WireGuard, ACL-защита ключа, служба, проверка выхода, WFP, задачи, ярлыки. |
-| [scripts/apply-os-hygiene.ps1](scripts/apply-os-hygiene.ps1) | **Гигиена Windows 10/11 (`-DryRun` / `-All`):** IPv6 OFF, DNS `1.1.1.1/1.0.0.1`, `SMHNR=1`, Timezone/GeoId, Location=`Deny`, Modern Standby S0 Disconnected (`SUB_NONE`), политики Chrome & Edge. |
-| [scripts/test-zero-leak-pktmon.ps1](scripts/test-zero-leak-pktmon.ps1) | **Пакетный тест `pktmon`:** доказывает `0` пакетов утечки на физ. NIC при остановленном туннеле и живой Wi-Fi (позитивный контроль), возвращает JSON-отчёт. |
-| [scripts/config.example.psd1](scripts/config.example.psd1) | Шаблон конфигурации параметров (`TunnelClient`, `TunnelAdapter`, `ExpectedLoc`, `BlockedCountries`, `ExtraBlockedExePaths` — без секретов!). |
-| [scripts/VPNGuard-Common.ps1](scripts/VPNGuard-Common.ps1) | Общая config-driven библиотека: математика IPv4-диапазонов для любого `TunnelIp`, 6 префиксов IPv6, поиск всех ИИ/MSIX/CLI бинарников, `Mutex`, безопасное закрытие ИИ. |
-| [scripts/firewall-policy.ps1](scripts/firewall-policy.ps1) | Управление App-Scoped правилами `Action=Block` (`LockTunnel`, `Status`, `Remove`, `ListTargets`, `ProbeSyntax`, `EnsureOutboundAllow`). |
-| [scripts/vpn-toggle.ps1](scripts/vpn-toggle.ps1) | Безопасный обработчик кнопок `On` / `Off` / `BackupPIA` с подтверждением `loc == ExpectedLoc`, сбросом DNS-кэша и защитой Wi-Fi при сбое. |
-| [scripts/vpn-watchdog.ps1](scripts/vpn-watchdog.ps1) | Сторож после сна и перезагрузки с `Circuit-Breaker` (3 попытки → пауза 15 мин с остановкой зависшего туннеля, чтобы не вешать Wi-Fi). |
-| [scripts/register-tasks.ps1](scripts/register-tasks.ps1) | Регистрация задач Планировщика (`Boot`, `Watchdog`, `SleepKill`) с `-KeepDisabled` или `-Enable` (без опасных триггеров `2071/2073`). |
-| [scripts/rollback.ps1](scripts/rollback.ps1) | Аварийный безопасный откат (сначала закрывает ИИ+Chrome, затем удаляет только правила `VPN-Guard-*`). |
-| [scripts/ai-guard.ps1](scripts/ai-guard.ps1) | Утилита безопасного закрытия ИИ-процессов и Chrome (`-WhatIf` / `-ConfirmKill`, никогда не трогает `msedge.exe`). |
-| [scripts/buttons/](scripts/buttons/) | `.cmd`-обёртки с автоповышением UAC (`vpn-on.cmd`, `vpn-off.cmd`, `vpn-rollback-emergency.cmd`) — устанавливаются в `C:\ProgramData\VPN-Guard\`. |
-| [scripts/scrapers/](scripts/scrapers/) | Примеры fail-closed прокси-обёрток (`scraper_proxy_config.example.py`, `cloak-proxy-launch.example.py`) для изоляции скраперов от основного IP. |
+| [README.md](README.md) · [README.ru.md](README.ru.md) · [README.zh-CN.md](README.zh-CN.md) | Trilingual project overview & SEO FAQ (EN / RU / ZH). |
+| [docs/AI-SETUP-MASTER-PROMPT-EN.md](docs/AI-SETUP-MASTER-PROMPT-EN.md) · [RU](docs/AI-SETUP-MASTER-PROMPT-RU.md) · [ZH](docs/AI-SETUP-MASTER-PROMPT-ZH.md) | Turnkey AI assistant setup prompt (Phase 0a browser/AV interview + 7 safe phases). |
+| [docs/MANUAL-CHECKLIST-EN.md](docs/MANUAL-CHECKLIST-EN.md) · [RU](docs/MANUAL-CHECKLIST-RU.md) · [ZH](docs/MANUAL-CHECKLIST-ZH.md) | Complete plain-language human verification checklist (IPv6, DNS/DoH, Ping/RTT/MTU/JA4T, NTP/TZ/`countryid_at_install`, WebRTC, AV TLS MITM, Google Account & mobile). |
+| [docs/CHECKLIST-HUMAN-AND-AI-RU.md](docs/CHECKLIST-HUMAN-AND-AI-RU.md) | Full 4-tier technical marker audit reference (Russian). |
+| [docs/AI-AGENT-READONLY-AUDIT-PROMPT-RU.md](docs/AI-AGENT-READONLY-AUDIT-PROMPT-RU.md) | Deterministic 7-block read-only PowerShell audit prompt for fast Flash-class models. |
+| [docs/ARCHITECTURE-AND-POSTMORTEM-LESSONS-RU.md](docs/ARCHITECTURE-AND-POSTMORTEM-LESSONS-RU.md) | Postmortem of 5 fatal Windows Kill Switch anti-patterns & `Variant B` math. |
+| [scripts/install.ps1](scripts/install.ps1) | Turnkey installer (`-DryRun`, AmneziaWG/WireGuard auto-detect, `.conf` SID ACL lock, clean tunnel re-install, Desktop `.lnk` shortcuts). |
+| [scripts/config.example.psd1](scripts/config.example.psd1) | Zero-secret configuration template (`AiBrowserPaths`, `LocalOnlyBrowserPaths`, `SingleBrowserMode`, `EnableLocalBrowserLaunchBlock`, `AvProduct`). |
+| [scripts/VPNGuard-Common.ps1](scripts/VPNGuard-Common.ps1) | Core library: IPv4 range/CIDR complement math, 7 IPv6 prefixes, incremental CIM WFP apply, MSIX/CLI/Comet discovery, IFEO `FilterFullPath` manager. |
+| [scripts/apply-os-hygiene.ps1](scripts/apply-os-hygiene.ps1) | Automated Windows 10/11 hygiene (IPv6, DNS/`-UseDhcpWifiDns`, SMHNR, TZ/`GeoId`, Location Deny, S0 Disconnected, Chrome/Edge policies, GoogleUpdater manual lock). |
+| [scripts/vpn-toggle.ps1](scripts/vpn-toggle.ps1) | Safe `On` / `Off` / `BackupPIA` handler with stale-handshake auto-restart, IFEO lifecycle, and Wi-Fi preservation on failure. |
+| [scripts/vpn-watchdog.ps1](scripts/vpn-watchdog.ps1) | Smart S0/boot watchdog with anti-flapping Circuit-Breaker and `SleepKill` (`PT0S`). |
+| [scripts/test-zero-leak-pktmon.ps1](scripts/test-zero-leak-pktmon.ps1) | Packet-level `pktmon` zero-leak proof + positive Wi-Fi control (JSON verdict). |
+| [scripts/rollback.ps1](scripts/rollback.ps1) | Safe emergency rollback (releases IFEO pre-mutex, closes AI apps, removes only `VPN-Guard-*` rules). |
+| [scripts/scrapers/](scripts/scrapers/) | Fail-closed secondary proxy wrapper templates for `cloakbrowser` / `Scrapling`. |
 
 ---
 
-## Честные ограничения софтового решения на одном ПК (что важно знать заранее)
-1. **Обновление путей `.exe`:** после крупного автообновления ИИ-клиента (Electron / MSIX), если сменилась папка версии, повторно выполни `powershell.exe -File "C:\ProgramData\VPN-Guard\firewall-policy.ps1" -Action LockTunnel` (от Администратора).
-2. **Обычный WireGuard vs обфусцированный AmneziaWG (`Jc/S1/S2/H1..H4`):** если в твоём `.conf` нет параметров обфускации, ИИ-платформы этого не видят, но жёсткий DPI домашнего провайдера может распознавать и резать сам протокол WireGuard (`install.ps1` честно предупреждает об этом при запуске).
-3. **Окно pre-BFE и WSL2/Docker:** до старта службы `Base Filtering Engine` (1–2 с при загрузке Windows) софтовый файрвол ещё не активен (убери ИИ и рабочий Chrome из автозагрузки Windows), а виртуальные сети WSL2/Docker идут в обход exe-правил. Единственный уровень выше софтового Kill Switch — **аппаратный роутер OpenWrt / GL.iNet с AmneziaWG перед ПК по Ethernet**.
-4. **Граница Tier 4:** технические меры (Уровни 1–3) не закрывают платёжные/биллинговые следы, прежнюю историю аккаунта и проверки личности (Persona KYC). Для тяжёлых CLI-нагрузок надёжнее использовать официальные облачные API (AWS Bedrock / Google Vertex AI).
+## Disclaimer & License
 
----
+This repository is intended solely for **technical network egress isolation, leak diagnostics, and traffic routing control** on hardware you own running Windows 10/11. It contains no instructions for CAPTCHA automation, payment manipulation, document forgery, or unlawful activity.
 
-## English Summary
-
-**Windows AI Proxy & VPN Egress Isolation Kit (`Variant B`)** is a turnkey, non-bricking network isolation toolkit for Windows 10/11 workstations:
-- **One-Command Turnkey Setup (`scripts/install.ps1`):** Works with any **AmneziaWG 3.x** or **WireGuard** `.conf` file and any exit country (`ExpectedLoc`). Locks `.conf` ACLs to `SYSTEM`/`Administrators`, verifies live exit before arming, applies persistent App-Scoped `Action = Block` rules (keeping Windows Firewall `DefaultOutboundAction = Allow` so DNS/NLA/Wi-Fi never brick), enables `Boot`/`Watchdog`/`SleepKill` tasks without firewall EventID `2071/2073` storms, and creates non-EoP Desktop shortcuts.
-- **Automated OS Hygiene (`scripts/apply-os-hygiene.ps1`):** Disables IPv6 on physical NICs + Teredo/6to4/ISATAP, sets Cloudflare DNS `1.1.1.1/1.0.0.1`, enables `DisableSmartNameResolution=1` (SMHNR), matches Timezone & `GeoId`, disables Windows Location (`lfsvc` + 4 ConsentStore roots), sets Modern Standby S0 to Disconnected (`SUB_NONE CONNECTIVITYINSTANDBY=0`), and applies Chrome/Edge DoH & WebRTC policies.
-- **Packet-Level Zero-Leak Proof (`scripts/test-zero-leak-pktmon.ps1`):** Captures on the physical NIC while stopping the tunnel to verify `0` leaked packets from blocked AI runtimes while unblocked OS traffic stays alive.
-- **AI Setup Master Prompt & Checklists (`docs/`):** Ready-to-paste 7-phase setup prompt for AI coding assistants (`AI-SETUP-MASTER-PROMPT-RU.md`), deterministic Read-Only Flash audit prompt, and 3-minute human verification guide.
-
-## Disclaimer / Отказ от ответственности
-
-Этот репозиторий предназначен исключительно для **технической сетевой изоляции, диагностики утечек и контроля маршрутизации трафика** на собственном оборудовании под управлением Windows 10/11. Материалы не содержат инструкций по обходу CAPTCHA, подделке документов, мошенничеству с платежами или нарушению законов.
-
-## License
-
-[MIT](LICENSE)
+Released under the [MIT License](LICENSE).

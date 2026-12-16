@@ -1,0 +1,94 @@
+> **English Summary:** App-scoped WireGuard and AmneziaWG kill switch (`Variant B`, v2.3) for Windows 10/11. Pins AI apps, CLIs, MCP runtimes, and your chosen AI browser strictly to the VPN tunnel without setting a global outbound block, prevents accidental launches of local-only browsers via IFEO `FilterFullPath`, and verifies `0` leaked packets with `pktmon`.
+
+# Windows AI 代理与 VPN 出口隔离工具包 (`Variant B` · v2.3)
+
+<p align="center">
+  <a href="README.md">🇺🇸 English</a> &nbsp;|&nbsp;
+  <a href="README.ru.md">🇷🇺 Русский</a> &nbsp;|&nbsp;
+  <strong>🇨🇳 中文</strong>
+</p>
+
+<p align="center">
+  <img src="https://img.shields.io/badge/Platform-Windows%2010%20%2F%2011-0078D6?style=flat-square&logo=windows" alt="Windows 10/11" />
+  <img src="https://img.shields.io/badge/PowerShell-5.1%2B-5391FE?style=flat-square&logo=powershell" alt="PowerShell 5.1+" />
+  <img src="https://img.shields.io/badge/Tunnel-AmneziaWG%20%7C%20WireGuard-88171A?style=flat-square" alt="AmneziaWG and WireGuard" />
+  <img src="https://img.shields.io/badge/Release-v2.3-2EA043?style=flat-square" alt="Release v2.3" />
+  <img src="https://img.shields.io/badge/License-MIT-blue?style=flat-square" alt="MIT License" />
+</p>
+
+> **面向 Windows 10/11（含家庭版 Home）的一键应用级 Kill Switch（支持 AmneziaWG 3.x 与 WireGuard）。** 将 AI 客户端（Claude、ChatGPT/Codex、Gemini/Antigravity、OpenCode、Grok、Perplexity Comet）、MCP 工具链及指定 AI 浏览器严格锁定在隧道 IP 内（内置 `pktmon` 抓包证明 `0` 泄漏），在 VPN 开启时通过 Windows IFEO（`FilterFullPath`）阻止误开本地直连浏览器，彻底堵住 IPv6 / WebRTC / DNS / S0 待机唤醒 / 杀毒软件 HTTPS 劫持泄漏，并且**绝不会导致 Windows DNS、NLA 或 Wi-Fi 断网变砖**。
+
+---
+
+## 核心架构 (`Variant B` — 应用级 Kill Switch + IFEO 浏览器隔离)
+
+```mermaid
+flowchart TD
+    A["Windows 10/11 工作站<br/>DefaultOutboundAction = Allow（系统与 Wi-Fi 永不断网）"] --> B{"VPN 隧道（AmneziaWG / WireGuard）<br/>已连接且出口国家验证通过？"}
+    B -- "是（VPN ON）" --> C["AI 应用、CLI、MCP、AI 专用浏览器<br/>严格绑定隧道 IPv4 + loopback"]
+    B -- "是（VPN ON）" --> D["本地直连浏览器（Firefox / Yandex 等）<br/>通过 IFEO FilterFullPath 禁止启动 + WFP LocalOnly 双层防护"]
+    B -- "否（断线 / S0 休眠 / VPN OFF / 熔断）" --> E["持久化 WFP Action=Block（IPv4 + 7 个 IPv6 前缀）<br/>物理网卡 0 数据包泄漏"]
+    B -- "否（VPN OFF / 紧急回滚）" --> F["秒级解除 IFEO → Edge 与本地浏览器<br/>恢复直连 Wi-Fi 正常上网"]
+```
+
+### 方案对比：全局防火墙阻断 vs `Variant B`（本工具包）vs 硬件路由器
+
+| 维度 | 全局 `DefaultOutboundAction = Block` | **本工具包 (`Variant B` v2.3)** | 旁路 OpenWrt / GL.iNet 路由器 |
+|---|---|---|---|
+| **VPN 断线或 S0 休眠唤醒** | 极易导致 DNS / Wi-Fi 彻底断网 | AI 与专用浏览器 0 泄漏锁定；Edge 与系统正常在线 | 整个局域网断网，PC 系统无损 |
+| **Windows IPv6 泄漏防护** | 容易漏掉 Happy Eyeballs 或破坏 `::1` | 每个进程 7 个 IPv6 前缀 + 物理网卡关闭 `ms_tcpip6`（保留 `::1`） | 网关层统一阻断 |
+| **本地直连浏览器分离** | 一刀切 | `VPN ON` 时 IFEO 禁启 + WFP 拦截；`VPN OFF` 时秒解锁 | 需划分独立 VLAN/SSID |
+| **紧急回滚** | 导入旧 `.wfw` 常损坏防火墙 | `rollback.ps1` 先于互斥锁解除 IFEO，仅清理 `VPN-Guard-*` 规则 | 拔线直连 |
+| **部署门槛** | Windows Home 风险高 | 10 分钟 AI 提示词引导或 4 条 PowerShell 命令 | 需额外硬件设备 |
+
+---
+
+## 快速上手
+
+### 方式一：使用任意 AI 编程助手 10 分钟全自动部署（推荐）
+1. 下载或克隆本仓库（例如放到 `C:\Tools\windows-ai-proxy-isolation-kit`）。
+2. **以管理员身份**启动你的 AI 助手（Claude Code、Grok CLI、Codex、OpenCode、Gemini CLI、Antigravity、Cursor）。
+3. 打开 **[docs/AI-SETUP-MASTER-PROMPT-ZH.md](docs/AI-SETUP-MASTER-PROMPT-ZH.md)**，填写 6 行用户信息卡片并发送——AI 会先执行 **阶段 0a**（交互式确认你的多浏览器/单浏览器分工与杀毒软件 HTTPS 排除项），再安全推进 7 个分步验收阶段。
+
+### 方式二：管理员 PowerShell 4 步手动部署
+```powershell
+# 第 1 步：无修改预检 .conf 文件（-DryRun）
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\scripts\install.ps1 `
+  -ConfPath "C:\path\to\your-vpn.conf" -ExpectedLoc US -TunnelName wg-ai -DryRun
+
+# 第 2 步：安装隧道服务、应用级 Kill Switch、守护进程与桌面安全 .lnk 快捷方式
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\scripts\install.ps1 `
+  -ConfPath "C:\path\to\your-vpn.conf" -ExpectedLoc US -TunnelName wg-ai
+
+# 第 3 步：应用 Windows 10/11 系统防泄漏配置（出差/酒店/手机热点笔记本请加 -UseDhcpWifiDns）
+# 注意：Windows GeoId（美国 244）与 Chrome countryid_at_install（美国 21843）编码不同！
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File "C:\ProgramData\VPN-Guard\apply-os-hygiene.ps1" `
+  -All -Timezone "Eastern Standard Time" -GeoId 244
+
+# 第 4 步：执行 pktmon 数据包级 0 泄漏实测（同时验证普通 Wi-Fi 保持可用）
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File "C:\ProgramData\VPN-Guard\test-zero-leak-pktmon.ps1"
+```
+
+完成后请对照 **[docs/MANUAL-CHECKLIST-ZH.md](docs/MANUAL-CHECKLIST-ZH.md)** 进行 3 分钟人工复核。
+
+---
+
+## 常见问题 (FAQ)
+
+### 为什么 WireGuard Windows 防火墙 Kill Switch 会导致断网？
+传统教程通常启用全局 `DefaultOutboundAction = Block`、禁用系统内置 `CoreNet-*` 规则，或将计划任务绑定到防火墙事件 `EventID 2071/2073`。一旦 VPN 断开或从 S0 休眠唤醒，`Dnscache`/`NlaSvc` 无法解析域名，导致系统彻底断网。`Variant B` 始终保持 `DefaultOutboundAction = Allow`，仅针对 AI 客户端与指定浏览器做出口绑定。
+
+### Windows IPv6 泄漏 VPN 怎么修且不破坏 localhost (`::1`)？
+切勿在注册表设置全局 `DisabledComponents = 0xFF`，否则会破坏 `::1` 与本地 MCP 服务。本工具包仅在物理 Wi-Fi/以太网卡上取消 `ms_tcpip6` 绑定、禁用 Teredo/6to4/ISATAP，并在 WFP 中对每个 AI 进程封锁 7 个 IPv6 前缀（含 `::ffff:0:0/96` 与 `64:ff9b:1::/48`），完整保留 `::1`。
+
+### Chrome 的 WebRTC 泄漏如何不用插件彻底关闭？
+通过 Chromium/Edge 官方组策略写入 `WebRtcIPHandling = disable_non_proxied_udp`（Chrome）与 `WebRtcLocalhostIpHandling = disable_non_proxied_udp`（Edge），访问 `chrome://policy` 与 `https://browserleaks.com/webrtc` 确认 `No Leak`，无需安装会增加指纹特征的第三方插件。
+
+### 应用级 Kill Switch 与全局防火墙的核心区别是什么？
+应用级 Kill Switch 仅把目标可执行文件（`chrome.exe`、`claude.exe`、`codex.exe`、`node.exe`、`python.exe`、`comet.exe` 等）锁定到隧道 IP 与回环地址；在 `v2.3` 中还可将本地网银浏览器写入 `LocalOnlyBrowserPaths`，开启 VPN 时禁止启动，关闭 VPN 时秒解锁，兼顾安全与日常体验。
+
+---
+
+## 免责声明与许可协议
+
+本仓库仅用于自有 Windows 10/11 设备的**技术性网络出口隔离、泄漏诊断与流量路由控制**，不包含任何验证码绕过、支付欺诈或违规内容。基于 [MIT License](LICENSE) 开源。
