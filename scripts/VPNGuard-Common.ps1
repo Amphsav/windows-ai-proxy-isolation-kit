@@ -955,13 +955,15 @@ function Test-LocBlocked {
     return ($script:BlockedCountries -contains $upper)
 }
 
-function Get-CfTrace {
-    # --noproxy * and -4 keep this trace off loopback proxies and off IPv6.
-    # Callers print Format-TracePublic (never logs raw user IP).
+function Invoke-CfTraceCurl {
+    # Low-level curl wrapper: always --noproxy, always --interface, so the request cannot
+    # route out of a NIC the caller did not ask for. Returns stdout or '' on any failure.
+    param([string]$Endpoint, [string]$InterfaceIp, [int]$TimeoutSec = 20)
+    if ([string]::IsNullOrWhiteSpace($InterfaceIp)) { return '' }
     $curl = Join-Path $env:SystemRoot 'System32\curl.exe'
     $psi = New-Object System.Diagnostics.ProcessStartInfo
     $psi.FileName = $curl
-    $psi.Arguments = '--noproxy * -4 --max-time 20 -sS https://www.cloudflare.com/cdn-cgi/trace'
+    $psi.Arguments = '--noproxy * -4 --interface ' + $InterfaceIp + ' --max-time ' + $TimeoutSec + ' -sS ' + $Endpoint
     $psi.RedirectStandardOutput = $true
     $psi.RedirectStandardError = $true
     $psi.UseShellExecute = $false
@@ -973,10 +975,47 @@ function Get-CfTrace {
     }
     $proc = New-Object System.Diagnostics.Process
     $proc.StartInfo = $psi
-    [void]$proc.Start()
+    try { [void]$proc.Start() } catch { return '' }
     $stdout = $proc.StandardOutput.ReadToEnd()
     $null = $proc.StandardError.ReadToEnd()
     [void]$proc.WaitForExit()
+    if ($proc.ExitCode -ne 0) { return '' }
+    return $stdout
+}
+
+function Test-IpAssignedLocal {
+    param([string]$BindIp)
+    if ([string]::IsNullOrWhiteSpace($BindIp)) { return $false }
+    $ips = @(Get-NetIPAddress -AddressFamily IPv4 -ErrorAction SilentlyContinue)
+    foreach ($ip in $ips) {
+        if ([string]$ip.IPAddress -eq $BindIp) { return $true }
+    }
+    return $false
+}
+
+function Get-CfTrace {
+    param([string]$BindIp = $script:TunnelIp)
+    # v2.4 T-28 fix: curl is bound to --interface $BindIp so a down tunnel cannot leak
+    # the request via the physical NIC to Cloudflare. UNBOUND return when the bind IP is
+    # not locally assigned (fail-closed, never fall back to direct route). Second endpoint
+    # (api.ipify.org) is a redundancy fallback that still binds the same interface: when
+    # Cloudflare's trace is unreachable but the tunnel IP is up, we at least learn the
+    # exit IP (loc/colo unknown then — caller must treat FALLBACK_EXIT_IP as not matching
+    # ExpectedLoc). BACKUP callers (PIA wgpia0) pass -BindIp explicitly; main-tunnel
+    # callers rely on the default $script:TunnelIp.
+    # --noproxy * and -4 keep this trace off loopback proxies and off IPv6.
+    # Callers print Format-TracePublic (never logs raw user IP).
+    if (-not (Test-IpAssignedLocal $BindIp)) {
+        return @{ Loc = ''; Colo = ''; Kind = 'UNBOUND'; Ip = '' }
+    }
+    $stdout = Invoke-CfTraceCurl 'https://www.cloudflare.com/cdn-cgi/trace' $BindIp 20
+    if ([string]::IsNullOrWhiteSpace($stdout)) {
+        $ipText = Invoke-CfTraceCurl 'https://api.ipify.org?format=text' $BindIp 10
+        if (-not [string]::IsNullOrWhiteSpace($ipText)) {
+            return @{ Loc = ''; Colo = ''; Kind = 'FALLBACK_EXIT_IP'; Ip = $ipText.Trim() }
+        }
+        return @{ Loc = ''; Colo = ''; Kind = 'ENDPOINT_UNREACHABLE'; Ip = '' }
+    }
     $loc = ''
     $colo = ''
     $ip = ''
@@ -1007,11 +1046,7 @@ function Format-TracePublic {
 }
 
 function Test-TunnelIpAssigned {
-    $ips = @(Get-NetIPAddress -AddressFamily IPv4 -ErrorAction SilentlyContinue)
-    foreach ($ip in $ips) {
-        if ([string]$ip.IPAddress -eq $script:TunnelIp) { return $true }
-    }
-    return $false
+    return (Test-IpAssignedLocal $script:TunnelIp)
 }
 
 function Stop-PiaSoft {
