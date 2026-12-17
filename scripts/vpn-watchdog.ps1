@@ -182,6 +182,10 @@ try {
     $exitCode = Invoke-WatchdogBody
     exit $exitCode
 } catch {
+    # v2.3 fix (T-27): on watchdog crash, raise a flag and exit non-zero so Task Scheduler and any
+    # operator surface treat the failure as visible. Previously `exit 0` masked a crashed watchdog
+    # as a successful run, leaving the kill switch unmonitored until the next scheduled trigger.
     Write-GuardLog 'vpn-watchdog.log' ('error ' + $_.Exception.Message)
-    exit 0
+    try { Write-GuardText 'egress-drift.flag' ('watchdog-crash ' + (Get-Date -Format 'o') + ' ' + $_.Exception.Message) } catch { }
+    exit 1
 }
