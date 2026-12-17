@@ -68,6 +68,8 @@ $hasEndpoint = $false
 $hasFullRouteV4 = $false
 $hasAwgObfuscation = $false
 $endpointIsDomain = $false
+$hasKeepalive = $false
+$keepaliveSec = 0
 
 foreach ($line in $confLines) {
     $t = $line.Trim()
@@ -86,6 +88,10 @@ foreach ($line in $confLines) {
     }
     if ($t -match '^AllowedIPs\s*=.*0\.0\.0\.0/0') { $hasFullRouteV4 = $true }
     if ($t -match '^(Jc|Jmin|Jmax|S1|S2|H1|H2|H3|H4)\s*=') { $hasAwgObfuscation = $true }
+    if ($t -match '^PersistentKeepalive\s*=\s*(\d+)') {
+        $hasKeepalive = $true
+        $keepaliveSec = [int]$Matches[1]
+    }
 }
 
 if ([string]::IsNullOrWhiteSpace($parsedIp)) {
@@ -97,12 +103,17 @@ if (-not $hasPrivKey -or -not $hasEndpoint) {
     exit 2
 }
 
-Write-Output ('CONF_CHECK: TunnelIp=' + $parsedIp + ' FullRouteV4=' + $hasFullRouteV4 + ' AwgObfuscation=' + $hasAwgObfuscation + ' DomainEndpoint=' + $endpointIsDomain)
+Write-Output ('CONF_CHECK: TunnelIp=' + $parsedIp + ' FullRouteV4=' + $hasFullRouteV4 + ' AwgObfuscation=' + $hasAwgObfuscation + ' DomainEndpoint=' + $endpointIsDomain + ' Keepalive=' + $keepaliveSec)
 if (-not $hasFullRouteV4) {
     Write-Warning 'AllowedIPs does NOT contain 0.0.0.0/0 (split-tunnel detected!). For full AI leak protection, set AllowedIPs = 0.0.0.0/0, ::/0.'
 }
 if (-not $hasAwgObfuscation) {
     Write-Warning 'Config has NO AmneziaWG obfuscation parameters (Jc/S1/S2/H1..H4) — this is plain WireGuard. Target AI platforms cannot see the WG handshake, but strict ISP DPI may detect/throttle plain WireGuard.'
+}
+if (-not $hasKeepalive) {
+    Write-Warning 'T-30: [Peer] has NO PersistentKeepalive. Without it the WG handshake may idle past the watchdog threshold (300s) and trigger an unnecessary tunnel restart. Add "PersistentKeepalive = 25" to your .conf [Peer] section.'
+} elseif (($keepaliveSec -le 0) -or ($keepaliveSec -ge 120)) {
+    Write-Warning ('T-30: PersistentKeepalive=' + $keepaliveSec + ' is outside the recommended 15-60s range. Watchdog may still restart a healthy tunnel. Recommended: PersistentKeepalive = 25.')
 }
 
 # 2. Detect VPN client binary (AmneziaWG vs WireGuard)
