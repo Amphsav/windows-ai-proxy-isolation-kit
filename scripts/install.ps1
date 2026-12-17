@@ -87,7 +87,10 @@ foreach ($line in $confLines) {
         }
     }
     if ($t -match '^AllowedIPs\s*=.*0\.0\.0\.0/0') { $hasFullRouteV4 = $true }
-    if ($t -match '^(Jc|Jmin|Jmax|S1|S2|H1|H2|H3|H4)\s*=') { $hasAwgObfuscation = $true }
+    # T-41: AmneziaWG v3.1 added S3/S4/HeaderProtectionKey/RandomTrailers/DisableCookies/
+    # ContentPaddingAddition. A v3.1-only .conf would previously fall through to the
+    # "plain WireGuard" warning branch even when its obfuscation was in fact present.
+    if ($t -match '^(Jc|Jmin|Jmax|S1|S2|S3|S4|H1|H2|H3|H4|HeaderProtectionKey|RandomTrailers|DisableCookies|ContentPaddingAddition)\s*=') { $hasAwgObfuscation = $true }
     if ($t -match '^PersistentKeepalive\s*=\s*(\d+)') {
         $hasKeepalive = $true
         $keepaliveSec = [int]$Matches[1]
