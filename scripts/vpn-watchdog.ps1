@@ -71,7 +71,12 @@ function Invoke-WatchdogBody {
             return 0
         }
         $age = Get-HandshakeAgeSeconds
-        if (($null -ne $age) -and ($age -lt 150) -and (Test-TunnelIpAssigned)) {
+        # T-30: bumped from 150s to 300s. With PersistentKeepalive=25 the handshake
+        # refreshes every ~25-120s depending on PIA/AmneziaWG rekey; 150s was tight
+        # enough that a healthy idle tunnel could trip the restart branch during
+        # anti-flapping cooldowns. 300s is 12 missed keepalives and still safely
+        # below the WG rekey/stale window.
+        if (($null -ne $age) -and ($age -lt 300) -and (Test-TunnelIpAssigned)) {
             if ($script:EnableLocalBrowserLaunchBlock -and (-not $script:SingleBrowserMode)) {
                 try { Enable-LocalBrowserLaunchBlock | Out-Null; Set-LocalLaunchBlockFlag } catch { }
             }
