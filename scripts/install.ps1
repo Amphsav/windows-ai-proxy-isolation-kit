@@ -203,20 +203,36 @@ if ($LASTEXITCODE -ne 0) {
 & icacls.exe $dstConf /inheritance:r /grant:r "*S-1-5-18:(F)" "*S-1-5-32-544:(F)" | Out-Null
 
 # 4. Write config.psd1
+# v2.3 fix (T-25): escape embedded apostrophes in interpolated path/name values so a single quote in GuardDir
+# or TunnelName cannot break out of the surrounding '...' literal and corrupt config.psd1.
+$e_GuardDir       = $GuardDir       -replace "'","''"
+$e_TunnelClient   = $resolvedClient -replace "'","''"
+$e_TunnelAdapter  = $TunnelName     -replace "'","''"
+$e_TunnelService  = $tunnelSvc      -replace "'","''"
+$e_TunnelIp       = $parsedIp       -replace "'","''"
+$e_ExpectedLoc    = $ExpectedLoc    -replace "'","''"
+$e_ExpectedExitIp = $ExpectedExitIp -replace "'","''"
+# v2.3 fix (T-25): emit the 5 v2.3 fields that VPNGuard-Common.ps1 reads but install.ps1 was omitting.
+# Defaults mirror scripts/config.example.psd1 so a fresh install behaves like the documented example.
 $cfgContent = @"
 @{
-    GuardDir             = '$GuardDir'
-    TunnelClient         = '$resolvedClient'
-    TunnelAdapter        = '$TunnelName'
-    TunnelService        = '$tunnelSvc'
-    TunnelIp             = '$parsedIp'
-    ExpectedLoc          = '$ExpectedLoc'
-    ExpectedColo         = ''
-    ExpectedExitIp       = '$ExpectedExitIp'
-    BlockedCountries     = @('BY', 'RU', 'CN', 'HK', 'MO', 'IR', 'KP', 'SY', 'CU')
-    BackupPiaEnabled     = `$false
-    BackupPiaRegion      = 'us-florida'
-    ExtraBlockedExePaths = @()
+    GuardDir                      = '$e_GuardDir'
+    TunnelClient                  = '$e_TunnelClient'
+    TunnelAdapter                 = '$e_TunnelAdapter'
+    TunnelService                 = '$e_TunnelService'
+    TunnelIp                      = '$e_TunnelIp'
+    ExpectedLoc                   = '$e_ExpectedLoc'
+    ExpectedColo                  = ''
+    ExpectedExitIp                = '$e_ExpectedExitIp'
+    BlockedCountries              = @('BY', 'RU', 'CN', 'HK', 'MO', 'IR', 'KP', 'SY', 'CU')
+    BackupPiaEnabled              = `$false
+    BackupPiaRegion               = 'us-florida'
+    AiBrowserPaths                = @()
+    LocalOnlyBrowserPaths         = @()
+    SingleBrowserMode             = `$false
+    EnableLocalBrowserLaunchBlock = `$true
+    AvProduct                     = 'WindowsDefender'
+    ExtraBlockedExePaths          = @()
 }
 "@
 [System.IO.File]::WriteAllText((Join-Path $GuardDir 'config.psd1'), $cfgContent, (New-Object System.Text.UTF8Encoding $false))

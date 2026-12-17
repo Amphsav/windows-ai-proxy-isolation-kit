@@ -96,7 +96,19 @@ if ($null -ne $script:ConfigPath) {
             $script:ExtraBlockedExePaths = @($__cfg.ExtraBlockedExePaths | ForEach-Object { [string]$_ } | Where-Object { -not [string]::IsNullOrWhiteSpace($_) })
         }
     } catch {
-        # Keep safe defaults if config.psd1 cannot be parsed
+        # v2.3 fix (T-29): surface config.psd1 parse failures instead of silently continuing on defaults.
+        # Sets a script-scope flag so Test-GuardArmed can fail-close and writes a sticky flag file so an
+        # operator can notice the kit started in a degraded state.
+        $script:ConfigInvalid = $true
+        $script:ConfigInvalidReason = $_.Exception.Message
+        try {
+            if (-not (Test-Path -LiteralPath $script:GuardDir)) {
+                New-Item -ItemType Directory -Path $script:GuardDir -Force | Out-Null
+            }
+            $__flag = Join-Path $script:GuardDir 'config.invalid.flag'
+            $__utf8 = New-Object System.Text.UTF8Encoding $false
+            [System.IO.File]::WriteAllText($__flag, ('config.psd1 parse failed ' + (Get-Date -Format 'o') + "`r`n" + $_.Exception.Message + "`r`n"), $__utf8)
+        } catch { }
     }
 }
 
@@ -180,6 +192,10 @@ function Test-Phase4ReadyFile {
 
 function Test-GuardArmed {
     # Both are required: verified exit marker (phase4.ready) AND installed tunnel service.
+    # v2.3 fix (T-29): fail-close if config.psd1 could not be parsed — otherwise the kit would
+    # keep running on baked-in defaults (US exit loc, generic blocked countries list) regardless
+    # of what the operator actually configured, which is exactly the leak this kit is here to prevent.
+    if ($script:ConfigInvalid) { return $false }
     return ((Test-TunnelServicePresent) -and (Test-Phase4ReadyFile))
 }
 
