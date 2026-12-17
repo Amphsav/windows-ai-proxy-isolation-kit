@@ -319,7 +319,8 @@ function Invoke-LockSetupPia {
         exit 2
     }
     $beforeOutbound = Get-OutboundSnapshot
-    $trace = Get-CfTrace
+    # T-28: probe must bind to the PIA wgpia0 interface, not to $script:TunnelIp (AWG hole).
+    $trace = Get-CfTrace -BindIp $allow
     Write-Output ('TRACE_BEFORE ' + (Format-TracePublic $trace))
     if ((Test-LocBlocked $trace.Loc) -or ($trace.Kind -eq 'EMPTY')) {
         Write-Output 'REFUSED: exit is missing or in BlockedCountries. Rules were not changed.'
@@ -382,7 +383,8 @@ switch ($Action) {
             Write-Output 'REFUSED: wgpia0 is not up'
             exit 2
         }
-        $trace = Get-CfTrace
+        # T-28: AllowBackupPIA probes the PIA tunnel, so bind to wgpia0 IP, not main TunnelIp.
+        $trace = Get-CfTrace -BindIp $allow
         Write-Output (Format-TracePublic $trace)
         if ($trace.Loc -ne $script:ExpectedLoc) {
             Write-Output ('REFUSED: backup exit loc=' + $trace.Loc + ' does not match ExpectedLoc=' + $script:ExpectedLoc)

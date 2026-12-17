@@ -165,7 +165,8 @@ function Invoke-ToggleBackup {
         Write-Output 'BACKUP FAILED: wgpia0 did not come up. AI+Chrome remain locked.'
         exit 1
     }
-    $trace = Get-CfTrace
+    # T-28: BACKUP probes the PIA tunnel exit; bind curl to wgpia0, not main TunnelIp.
+    $trace = Get-CfTrace -BindIp $allow
     $public = Format-TracePublic $trace
     if ($trace.Loc -ne $script:ExpectedLoc) {
         try { Stop-PiaSoft } catch { }
