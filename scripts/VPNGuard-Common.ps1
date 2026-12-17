@@ -163,6 +163,22 @@ if (Test-Path -LiteralPath $script:ConfPath) {
     }
 }
 
+function Invoke-RotateGuardLog {
+    # T-49: single-slot rotation. Keeps <name>.1.log as the previous full file and
+    # starts a fresh <name>. Non-fatal on error — logging must never block the kill switch.
+    param([string]$Path, [int]$MaxBytes = 5242880)
+    try {
+        if (-not (Test-Path -LiteralPath $Path)) { return }
+        $size = (Get-Item -LiteralPath $Path -ErrorAction Stop).Length
+        if ($size -lt $MaxBytes) { return }
+        $rotated = $Path -replace '\.log$', '.1.log'
+        if (Test-Path -LiteralPath $rotated) {
+            Remove-Item -LiteralPath $rotated -Force -ErrorAction SilentlyContinue
+        }
+        Move-Item -LiteralPath $Path -Destination $rotated -Force -ErrorAction SilentlyContinue
+    } catch { }
+}
+
 function Write-GuardLog {
     param(
         [Parameter(Mandatory = $true)][string]$FileName,
@@ -176,6 +192,7 @@ function Write-GuardLog {
         New-Item -ItemType Directory -Path $script:LogDir -Force | Out-Null
     }
     $path = Join-Path $script:LogDir $FileName
+    Invoke-RotateGuardLog -Path $path -MaxBytes 5242880
     $line = (Get-Date -Format 'yyyy-MM-dd HH:mm:ss') + ' ' + $Message
     $utf8 = New-Object System.Text.UTF8Encoding $false
     [System.IO.File]::AppendAllText($path, $line + "`r`n", $utf8)
