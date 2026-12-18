@@ -118,6 +118,11 @@ Run `powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\scripts\pre-launc
 
 ---
 
+### Is there a one-click way that runs the pre-launch guard AND launches Claude?
+Yes — v2.3 ships two wrapper `.cmd` files in `scripts\buttons\` (installed to `%ProgramData%\VPN-Guard\` by `install.ps1`) plus two Desktop `.lnk` shortcuts: **Claude Code (Guarded)** and **Claude Desktop (Guarded)**. One double-click runs `pre-launch-ip-guard.ps1 -Mode Block -Quiet`; on exit `0` it launches Claude, on exit `2`/`3` it prints a banner with the log and JSON paths and `pause`s so you see the reason. A Scheduled Task `VPN-Guard-PreLaunchIpGuard` refreshes the JSON baseline at logon and on every NetworkProfile change (ID 10000). Full wiring (triggers, troubleshooting, how to disable) in [docs/PRE-LAUNCH-GUARD-WIRING.md](docs/PRE-LAUNCH-GUARD-WIRING.md).
+
+---
+
 ## Repository Map
 
 | File | Description |
@@ -140,6 +145,9 @@ Run `powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\scripts\pre-launc
 | [scripts/test-zero-leak-pktmon.ps1](scripts/test-zero-leak-pktmon.ps1) | Packet-level `pktmon` zero-leak proof + positive Wi-Fi control (JSON verdict). |
 | [scripts/verify-installer-integrity.ps1](scripts/verify-installer-integrity.ps1) | Post-install Authenticode validation of every discovered `claude.exe` (MSIX + classic + Program Files) against the `Anthropic, PBC` signer — supply-chain diagnostic, JSON verdict, read-only, non-Admin. |
 | [scripts/pre-launch-ip-guard.ps1](scripts/pre-launch-ip-guard.ps1) | Pre-launch independent IP probing sidecar — dot-sources `VPNGuard-Common.ps1`, calls `Get-CfTrace` through `$script:TunnelIp`, maps `Kind` into `PASS_*` / `WARN_*` / `FAIL_*` verdict, exits `0` / `2` / `3`; `Mode=Block|Warn|Report`; JSON schema `vpn-guard/pre-launch-ip-guard/v1` + log line under `%ProgramData%\VPN-Guard\`; read-only, non-Admin, closes the race between a tunnel drop and the next `vpn-watchdog.ps1` cycle. |
+| [scripts/buttons/claude-cli-guarded.cmd](scripts/buttons/claude-cli-guarded.cmd) | Pre-launch guard wrapper for Claude Code CLI — runs `pre-launch-ip-guard.ps1 -Mode Block -Quiet` and only launches `claude` (via fresh `cmd.exe` window) on exit `0`; override non-standard install via env `CLAUDE_CLI_EXE`. Installed by `install.ps1` to `%ProgramData%\VPN-Guard\`, Desktop `.lnk` named "Claude Code (Guarded)". |
+| [scripts/buttons/claude-desktop-guarded.cmd](scripts/buttons/claude-desktop-guarded.cmd) | Pre-launch guard wrapper for Claude Desktop (MSIX) — runs `pre-launch-ip-guard.ps1 -Mode Block -Quiet` and only invokes the registered `claude:` URI handler on exit `0`; fallback `shell:AppsFolder\Claude_pzs8sxrjxfjjc!App`. Installed by `install.ps1` to `%ProgramData%\VPN-Guard\`, Desktop `.lnk` named "Claude Desktop (Guarded)". |
+| [docs/PRE-LAUNCH-GUARD-WIRING.md](docs/PRE-LAUNCH-GUARD-WIRING.md) | Wiring guide for the pre-launch IP guard — two Desktop shortcuts, `VPN-Guard-PreLaunchIpGuard` Scheduled Task (Logon + NetworkProfile 10000), `vpn-watchdog.ps1` baseline refresh, troubleshooting matrix, how to disable, known limitations. |
 | [scripts/rollback.ps1](scripts/rollback.ps1) | Safe emergency rollback (releases IFEO pre-mutex, closes AI apps, removes only `VPN-Guard-*` rules). |
 | [scripts/clean-claude-state.ps1](scripts/clean-claude-state.ps1) | Owner-side device deprovisioning: quarantines (`Move-Item`, never `Remove-Item`) local Claude Code / Desktop state on this machine — dry-run default, SHA-256 manifest, opt-in Credential Manager + `mcpServers.time` surgery, `ValidateScript` on `-QuarantineRoot`, see **[docs/CLIENT-STATE-CLEANUP.md](docs/CLIENT-STATE-CLEANUP.md)**. |
 | [scripts/firewall-policy.ps1](scripts/firewall-policy.ps1) | WFP executor for `ProbeSyntax`, `LockTunnel`, `LockSetupPIA`, `AllowBackupPIA`, `Status`, `Remove` — called by `install.ps1` phase 7 and by the scheduled watchdog. |

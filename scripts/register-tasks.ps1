@@ -174,15 +174,34 @@ $msixTriggers = @'
     </EventTrigger>
 '@
 
+# T-12-II: PreLaunchIpGuard refreshes the pre-launch-ip-guard JSON+log baseline at login
+# and whenever a NetworkProfile transition fires (10000 = network connected). -Mode Report
+# always returns exit 0 and never blocks; this Task is diagnostic only. The two Claude
+# wrappers (buttons/claude-*-guarded.cmd) run the sidecar in -Mode Block at click time;
+# this Task keeps the snapshot current so the first click after a long idle is accurate.
+$preGuardTriggers = @'
+    <LogonTrigger>
+      <Enabled>true</Enabled>
+      <Delay>PT8S</Delay>
+    </LogonTrigger>
+    <EventTrigger>
+      <Enabled>true</Enabled>
+      <Delay>PT8S</Delay>
+      <Subscription>&lt;QueryList&gt;&lt;Query Id="0" Path="Microsoft-Windows-NetworkProfile/Operational"&gt;&lt;Select Path="Microsoft-Windows-NetworkProfile/Operational"&gt;*[System[(EventID=10000)]]&lt;/Select&gt;&lt;/Query&gt;&lt;/QueryList&gt;</Subscription>
+    </EventTrigger>
+'@
+
 $bootArgs = '-NoProfile -ExecutionPolicy Bypass -File "' + (Join-Path $root 'vpn-watchdog.ps1') + '" -OnBoot'
 $watchArgs = '-NoProfile -ExecutionPolicy Bypass -File "' + (Join-Path $root 'vpn-watchdog.ps1') + '"'
 $sleepArgs = '-NoProfile -ExecutionPolicy Bypass -File "' + (Join-Path $root 'ai-guard.ps1') + '" -IncludeChrome -ConfirmKill'
 $msixArgs = '-NoProfile -ExecutionPolicy Bypass -File "' + (Join-Path $root 'firewall-policy.ps1') + '" -Action LockTunnel'
+$preGuardArgs = '-NoProfile -ExecutionPolicy Bypass -File "' + (Join-Path $root 'pre-launch-ip-guard.ps1') + '" -Mode Report -Quiet'
 
 Register-GuardTaskSafe -Name 'VPN-Guard-Watchdog-Boot' -Xml (New-GuardTaskXml -Arguments $bootArgs -Triggers $bootTriggers -Limit 'PT10M')
 Register-GuardTaskSafe -Name 'VPN-Guard-Watchdog' -Xml (New-GuardTaskXml -Arguments $watchArgs -Triggers $watchTriggers -Limit 'PT10M')
 Register-GuardTaskSafe -Name 'VPN-Guard-SleepKill' -Xml (New-GuardTaskXml -Arguments $sleepArgs -Triggers $sleepTriggers -Limit 'PT2M')
 Register-GuardTaskSafe -Name 'VPN-Guard-MSIX-Rebuild' -Xml (New-GuardTaskXml -Arguments $msixArgs -Triggers $msixTriggers -Limit 'PT5M')
+Register-GuardTaskSafe -Name 'VPN-Guard-PreLaunchIpGuard' -Xml (New-GuardTaskXml -Arguments $preGuardArgs -Triggers $preGuardTriggers -Limit 'PT2M')
 
 if ($Enable) {
     Write-Output 'TASKS_ENABLED=YES'
