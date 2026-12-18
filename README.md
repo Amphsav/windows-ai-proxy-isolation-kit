@@ -123,6 +123,11 @@ Yes — v2.3 ships two wrapper `.cmd` files in `scripts\buttons\` (installed to 
 
 ---
 
+### I want architectural isolation — AI stack in its own VM, VPN in a separate VM, host untouched. Does this kit support that?
+Yes — as an optional **Variant A** recipe alongside the default host-level **Variant B** (WFP + IFEO + watchdog). Variant A puts an OpenWrt gateway VM on a Private Virtual Switch with the VPN inside it (nftables fail-closed, no `lan → wan` forwarding rule), and a Windows 11 Pro Workspace VM with ONLY the Private NIC — if either VM dies, the Workspace is physically offline. The kit's `apply-os-hygiene.ps1` and `pre-launch-ip-guard.ps1` run inside the Workspace the same way they run on a bare host. Needs Windows 11 Pro/Enterprise + 16 GB RAM + 50 GB SSD + nested virtualization overhead ~5-10% CPU. Step-by-step recipe (6 phases, troubleshooting matrix, known limits) in **[docs/HYPER-V-GATEWAY-PRESET.md](docs/HYPER-V-GATEWAY-PRESET.md)**.
+
+---
+
 ## Repository Map
 
 | File | Description |
@@ -148,6 +153,7 @@ Yes — v2.3 ships two wrapper `.cmd` files in `scripts\buttons\` (installed to 
 | [scripts/buttons/claude-cli-guarded.cmd](scripts/buttons/claude-cli-guarded.cmd) | Pre-launch guard wrapper for Claude Code CLI — runs `pre-launch-ip-guard.ps1 -Mode Block -Quiet` and only launches `claude` (via fresh `cmd.exe` window) on exit `0`; override non-standard install via env `CLAUDE_CLI_EXE`. Installed by `install.ps1` to `%ProgramData%\VPN-Guard\`, Desktop `.lnk` named "Claude Code (Guarded)". |
 | [scripts/buttons/claude-desktop-guarded.cmd](scripts/buttons/claude-desktop-guarded.cmd) | Pre-launch guard wrapper for Claude Desktop (MSIX) — runs `pre-launch-ip-guard.ps1 -Mode Block -Quiet` and only invokes the registered `claude:` URI handler on exit `0`; fallback `shell:AppsFolder\Claude_pzs8sxrjxfjjc!App`. Installed by `install.ps1` to `%ProgramData%\VPN-Guard\`, Desktop `.lnk` named "Claude Desktop (Guarded)". |
 | [docs/PRE-LAUNCH-GUARD-WIRING.md](docs/PRE-LAUNCH-GUARD-WIRING.md) | Wiring guide for the pre-launch IP guard — two Desktop shortcuts, `VPN-Guard-PreLaunchIpGuard` Scheduled Task (Logon + NetworkProfile 10000), `vpn-watchdog.ps1` baseline refresh, troubleshooting matrix, how to disable, known limitations. |
+| [docs/HYPER-V-GATEWAY-PRESET.md](docs/HYPER-V-GATEWAY-PRESET.md) | Optional **Variant A** architectural isolation recipe — OpenWrt gateway VM (Private Virtual Switch + nftables fail-closed + VPN inside the gateway) + Windows 11 Pro Workspace Guest VM (Gen2, TPM 2.0, Private NIC only, en-US locale) running the kit's own `apply-os-hygiene.ps1` and `pre-launch-ip-guard.ps1` inside. Six phases, qemu-img conversion, troubleshooting matrix, known limits (Windows Home not supported, ~5-10% nested-virt CPU overhead). Docs only — no scripts in this preset. |
 | [scripts/rollback.ps1](scripts/rollback.ps1) | Safe emergency rollback (releases IFEO pre-mutex, closes AI apps, removes only `VPN-Guard-*` rules). |
 | [scripts/clean-claude-state.ps1](scripts/clean-claude-state.ps1) | Owner-side device deprovisioning: quarantines (`Move-Item`, never `Remove-Item`) local Claude Code / Desktop state on this machine — dry-run default, SHA-256 manifest, opt-in Credential Manager + `mcpServers.time` surgery, `ValidateScript` on `-QuarantineRoot`, see **[docs/CLIENT-STATE-CLEANUP.md](docs/CLIENT-STATE-CLEANUP.md)**. |
 | [scripts/firewall-policy.ps1](scripts/firewall-policy.ps1) | WFP executor for `ProbeSyntax`, `LockTunnel`, `LockSetupPIA`, `AllowBackupPIA`, `Status`, `Remove` — called by `install.ps1` phase 7 and by the scheduled watchdog. |

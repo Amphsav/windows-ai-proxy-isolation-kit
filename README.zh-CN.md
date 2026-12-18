@@ -103,6 +103,11 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File "C:\ProgramData\VPN-Guar
 
 ---
 
+### 我想要架构级隔离——AI 在自己的 VM，VPN 在另一台 VM，宿主完全不动。本工具包支持吗？
+支持——作为可选的 **Variant A** 配方，与默认的宿主级 **Variant B**（WFP + IFEO + 看门狗）并存。Variant A 使用一台位于私有虚拟交换机上的 OpenWrt 网关 VM，把 VPN 放在网关里（nftables fail-closed，`lan → wan` 无转发规则），再配一台只接私有 NIC 的 Windows 11 Pro 工作区 VM——任一 VM 宕机，工作区立刻物理离线。`apply-os-hygiene.ps1` 和 `pre-launch-ip-guard.ps1` 在工作区 VM 内运行方式与在裸宿主上完全一致。需要 Windows 11 Pro/Enterprise + 16 GB 内存 + 50 GB SSD，嵌套虚拟化额外 CPU 开销 ~5-10%。分步配方（6 个阶段、排错表、已知限制）见 **[docs/HYPER-V-GATEWAY-PRESET.md](docs/HYPER-V-GATEWAY-PRESET.md)**。
+
+---
+
 ## 仓库结构
 
 | 文件 | 说明 |
@@ -129,6 +134,7 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File "C:\ProgramData\VPN-Guar
 | [scripts/buttons/claude-cli-guarded.cmd](scripts/buttons/claude-cli-guarded.cmd) | Claude Code CLI 的预启动守护 wrapper——运行 `pre-launch-ip-guard.ps1 -Mode Block -Quiet`，仅在退出码 `0` 时经新 `cmd.exe` 窗口启动 `claude`；非标准安装可通过环境变量 `CLAUDE_CLI_EXE` 覆盖。由 `install.ps1` 复制到 `%ProgramData%\VPN-Guard\`，桌面快捷方式名为 "Claude Code (Guarded)"。 |
 | [scripts/buttons/claude-desktop-guarded.cmd](scripts/buttons/claude-desktop-guarded.cmd) | Claude Desktop (MSIX) 的预启动守护 wrapper——运行 `pre-launch-ip-guard.ps1 -Mode Block -Quiet`，仅在退出码 `0` 时调用注册的 `claude:` URI 处理器；回退路径 `shell:AppsFolder\Claude_pzs8sxrjxfjjc!App`。由 `install.ps1` 复制到 `%ProgramData%\VPN-Guard\`，桌面快捷方式名为 "Claude Desktop (Guarded)"。 |
 | [docs/PRE-LAUNCH-GUARD-WIRING.md](docs/PRE-LAUNCH-GUARD-WIRING.md) | 预启动 IP 守护的接线指南——两个桌面快捷方式、计划任务 `VPN-Guard-PreLaunchIpGuard`（Logon + NetworkProfile 10000）、`vpn-watchdog.ps1` 基线刷新、排错矩阵、如何禁用、已知限制。 |
+| [docs/HYPER-V-GATEWAY-PRESET.md](docs/HYPER-V-GATEWAY-PRESET.md) | 可选的 **Variant A** 架构级隔离配方——OpenWrt 网关 VM（私有虚拟交换机 + nftables fail-closed + VPN 位于网关内）+ Windows 11 Pro 工作区 Guest VM（Gen2、TPM 2.0、仅私有 NIC、en-US 区域），在工作区内部运行本工具包的 `apply-os-hygiene.ps1` 与 `pre-launch-ip-guard.ps1`。六个阶段、通过 qemu-img 转换、排错矩阵、已知限制（不支持 Windows Home、嵌套虚拟化 ~5-10% CPU 开销）。仅为文档——此预设不附带脚本。 |
 | [scripts/firewall-policy.ps1](scripts/firewall-policy.ps1) | WFP 执行器，支持 `ProbeSyntax`、`LockTunnel`、`LockSetupPIA`、`AllowBackupPIA`、`Status`、`Remove`——由 `install.ps1` 第 7 阶段和计划任务守护进程调用。 |
 | [scripts/register-tasks.ps1](scripts/register-tasks.ps1) | 通过 XML 注册三个计划任务（`VPN-Guard-Watchdog-Boot`、`-Watchdog`、`-SleepKill`），主体 `S-1-5-18`（SYSTEM），完整触发器覆盖（Kernel-Power 42/506/507、Power-Troubleshooter 1、NetworkProfile 10000、Boot+Logon）。 |
 | [scripts/ai-guard.ps1](scripts/ai-guard.ps1) | `SleepKill` 动作——由 Kernel-Power 42/506 触发器调用，用于在系统休眠时关闭 AI 应用。 |
