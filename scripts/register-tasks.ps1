@@ -1,5 +1,5 @@
 # VPN-Guard v2 task registration (config-driven).
-# Registers VPN-Guard-Watchdog-Boot, VPN-Guard-Watchdog, and VPN-Guard-SleepKill.
+# Registers VPN-Guard-Watchdog-Boot, VPN-Guard-Watchdog, VPN-Guard-SleepKill, and VPN-Guard-MSIX-Rebuild.
 # NEVER subscribes to Windows Firewall events (EventID 2071/2073 storm prevention).
 # Usage:
 #   -KeepDisabled : registers tasks in Disabled state (staging before cutover)
@@ -148,13 +148,41 @@ $sleepTriggers = @'
     </EventTrigger>
 '@
 
+# T-37: MSIX layout changes (install/update/uninstall of any AppX/MSIX package) can move
+# Claude Desktop's %LOCALAPPDATA%\Packages\Claude_<pkgfam>\ path. Existing WFP rules then
+# point at the previous path and the new claude.exe escapes the kill switch until the next
+# re-arm. This trigger reacts to AppX deployment activity by re-running LockTunnel, which
+# re-enumerates Get-AiExeTargets and rebuilds the per-exe VPN-Guard-AIBlock-* rules.
+# Channel name is "Microsoft-Windows-AppXDeploymentServer/Operational" (no hyphen before
+# Server; verified against the Event Viewer path cited in Microsoft's AppX Troubleshooting
+# article and against actual event records). The ID list covers deployment start, success
+# and removal across Win10/11 builds observed to date:
+#   400  - package removal / general deployment success (Prajwal Desai on Intune, Splunk)
+#   603  - deployment started (Splunk, DLEAPP)
+#   854  - package install / update success (Splunk primary)
+#   855  - deployment finished (Splunk primary)
+#   9644 - completed uninstall (malware.news forensics post)
+# If a future Windows build renames an ID, add it to the OR list; MultipleInstancesPolicy=
+# IgnoreNew already suppresses overlapping rebuilds when e.g. winget installs several
+# packages in a row. Non-AI packages still fire the trigger, but LockTunnel's rebuild is
+# filtered by Get-AiExeTargets, so the extra runs are no-ops for other software.
+$msixTriggers = @'
+    <EventTrigger>
+      <Enabled>true</Enabled>
+      <Delay>PT8S</Delay>
+      <Subscription>&lt;QueryList&gt;&lt;Query Id="0" Path="Microsoft-Windows-AppXDeploymentServer/Operational"&gt;&lt;Select Path="Microsoft-Windows-AppXDeploymentServer/Operational"&gt;*[System[(EventID=400 or EventID=603 or EventID=854 or EventID=855 or EventID=9644)]]&lt;/Select&gt;&lt;/Query&gt;&lt;/QueryList&gt;</Subscription>
+    </EventTrigger>
+'@
+
 $bootArgs = '-NoProfile -ExecutionPolicy Bypass -File "' + (Join-Path $root 'vpn-watchdog.ps1') + '" -OnBoot'
 $watchArgs = '-NoProfile -ExecutionPolicy Bypass -File "' + (Join-Path $root 'vpn-watchdog.ps1') + '"'
 $sleepArgs = '-NoProfile -ExecutionPolicy Bypass -File "' + (Join-Path $root 'ai-guard.ps1') + '" -IncludeChrome -ConfirmKill'
+$msixArgs = '-NoProfile -ExecutionPolicy Bypass -File "' + (Join-Path $root 'firewall-policy.ps1') + '" -Action LockTunnel'
 
 Register-GuardTaskSafe -Name 'VPN-Guard-Watchdog-Boot' -Xml (New-GuardTaskXml -Arguments $bootArgs -Triggers $bootTriggers -Limit 'PT10M')
 Register-GuardTaskSafe -Name 'VPN-Guard-Watchdog' -Xml (New-GuardTaskXml -Arguments $watchArgs -Triggers $watchTriggers -Limit 'PT10M')
 Register-GuardTaskSafe -Name 'VPN-Guard-SleepKill' -Xml (New-GuardTaskXml -Arguments $sleepArgs -Triggers $sleepTriggers -Limit 'PT2M')
+Register-GuardTaskSafe -Name 'VPN-Guard-MSIX-Rebuild' -Xml (New-GuardTaskXml -Arguments $msixArgs -Triggers $msixTriggers -Limit 'PT5M')
 
 if ($Enable) {
     Write-Output 'TASKS_ENABLED=YES'
