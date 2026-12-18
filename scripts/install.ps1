@@ -63,7 +63,15 @@ param(
 
     [switch]$SkipTasks,
     [switch]$SkipShortcuts,
-    [switch]$DryRun
+    [switch]$DryRun,
+
+    # T-54: run clean-claude-state.ps1 -Execute -SkipConfirmation BEFORE the install starts.
+    # Intended for clean reinstall after a broken MSIX update, device deprovisioning, or
+    # 1P -> 3P migration. Prompts (Y/N) to unregister Claude MSIX FIRST to avoid the
+    # HRESULT 0x80073CF6 wedged-package trap (claudeissues #56949, #66635, #73505, #87314).
+    # No flag passthrough (no -IncludeCredentials, -IncludeProjectClaudeDirs, -CleanTimeMcp);
+    # users who need those options should run clean-claude-state.ps1 directly.
+    [switch]$ResetState
 )
 
 $ErrorActionPreference = 'Stop'
@@ -77,9 +85,105 @@ function Test-IsAdmin {
     return $p.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
 }
 
+# T-54: pre-install state reset wiring. Runs BEFORE Phase 1 (.conf validation) when
+# -ResetState is passed. Three stages:
+#   1. Fail-fast if any Claude process is live (close before wipe, do not kill).
+#   2. Detect Claude MSIX packages via Get-AppxPackage. Prompt the operator (Y/N) to
+#      Remove-AppxPackage BEFORE the state wipe - skipping this leaves Windows in a
+#      half-dead state (installed MSIX + wiped user data) that breaks the next MSIX
+#      install with HRESULT 0x80073CF6 (claudeissues #56949, #66635, #73505, #87314).
+#      -DryRun mode prints what would be unregistered; no confirmation needed, no call.
+#   3. Invoke clean-claude-state.ps1 -Execute -SkipConfirmation via powershell.exe.
+# $PSScriptRoot resolves to install.ps1's directory (same folder as clean-claude-state.ps1).
+function Invoke-ResetState {
+    [CmdletBinding()]
+    param(
+        [switch]$DryRun
+    )
+
+    $banner = if ($DryRun) { 'ResetState DRY-RUN' } else { 'ResetState EXECUTE' }
+    Write-Output ('=== ' + $banner + ': pre-install Claude state reset ===')
+
+    # Stage 1: fail-fast on live Claude process (DryRun warns only, since nothing is touched)
+    $live = Get-Process -Name 'claude', 'Claude', 'claude-desktop' -ErrorAction SilentlyContinue
+    if ($live) {
+        $livePids = ($live | ForEach-Object { $_.Id }) -join ', '
+        if ($DryRun) {
+            Write-Warning ('ResetState DRY-RUN: Claude is running (PIDs: ' + $livePids + '). A real -ResetState run (no -DryRun) would refuse here; close Claude Desktop and Claude Code CLI before executing.')
+        } else {
+            Write-Error ('ResetState refused: Claude is running (PIDs: ' + $livePids + '). Close Claude Desktop and Claude Code CLI, then re-run install.ps1 -ResetState.')
+            exit 2
+        }
+    }
+
+    # Stage 2: locate sibling clean-claude-state.ps1
+    $cleanScript = Join-Path $PSScriptRoot 'clean-claude-state.ps1'
+    if (-not (Test-Path -LiteralPath $cleanScript -PathType Leaf)) {
+        Write-Error ('ResetState refused: clean-claude-state.ps1 not found beside install.ps1 (expected: ' + $cleanScript + '). Clone the full kit scripts folder and re-run.')
+        exit 2
+    }
+
+    # Stage 3: MSIX unregister prompt (avoids HRESULT 0x80073CF6 after wipe)
+    $pkgs = @()
+    try {
+        $pkgs = @(Get-AppxPackage -AllUsers Claude* -ErrorAction Stop)
+    } catch {
+        Write-Warning ('ResetState: Get-AppxPackage -AllUsers failed (' + $_.Exception.Message + '). Falling back to current-user scope. If you plan to reinstall Claude Desktop later and MSIX is registered for other users, run install.ps1 -ResetState from an elevated session to unregister cleanly.')
+        try {
+            $pkgs = @(Get-AppxPackage Claude* -ErrorAction SilentlyContinue)
+        } catch {
+            $pkgs = @()
+        }
+    }
+    if ($pkgs.Count -gt 0) {
+        $names = ($pkgs | ForEach-Object { $_.PackageFullName }) -join ', '
+        if ($DryRun) {
+            Write-Output ('ResetState DRY-RUN: would prompt to unregister ' + $pkgs.Count + ' MSIX package(s): ' + $names)
+        } else {
+            Write-Host ''
+            Write-Host ('ResetState: found ' + $pkgs.Count + ' Claude MSIX package(s): ' + $names) -ForegroundColor Yellow
+            Write-Host 'Unregistering BEFORE the state wipe avoids HRESULT 0x80073CF6 on the next MSIX install.'
+            Write-Host 'Skipping wipes user data while MSIX is still registered, which breaks reinstall and needs Safe Mode recovery.'
+            $ans = Read-Host 'Unregister these Claude MSIX package(s) now? [Y/N]'
+            if ($ans -match '^[Yy]') {
+                foreach ($pkg in $pkgs) {
+                    try {
+                        Remove-AppxPackage -AllUsers -Package $pkg.PackageFullName -ErrorAction Stop
+                        Write-Output ('ResetState: unregistered ' + $pkg.PackageFullName)
+                    } catch {
+                        Write-Warning ('ResetState: Remove-AppxPackage failed for ' + $pkg.PackageFullName + ': ' + $_.Exception.Message + '. Continuing with state wipe; manual recovery may be needed if you reinstall Claude Desktop.')
+                    }
+                }
+            } else {
+                Write-Warning 'ResetState: MSIX unregister skipped. Next Claude Desktop install may fail with HRESULT 0x80073CF6; recovery requires Safe Mode + Remove-AppxPackage -AllUsers + manual WindowsApps folder cleanup (claudeissues #87314).'
+            }
+        }
+    } else {
+        Write-Output 'ResetState: no Claude MSIX packages present (nothing to unregister).'
+    }
+
+    # Stage 4: invoke clean-claude-state.ps1
+    if ($DryRun) {
+        Write-Output ('ResetState DRY-RUN: would run ' + $cleanScript + ' -Execute -SkipConfirmation')
+    } else {
+        Write-Output ('ResetState: running ' + $cleanScript + ' -Execute -SkipConfirmation')
+        & powershell.exe -NoProfile -ExecutionPolicy Bypass -File $cleanScript -Execute -SkipConfirmation
+        if ($LASTEXITCODE -ne 0) {
+            Write-Error ('ResetState: clean-claude-state.ps1 exited with code ' + $LASTEXITCODE + '. Aborting install (state is partially wiped; inspect the quarantine tree under %LOCALAPPDATA%\VPN-Guard\quarantine\claude-state\ before re-running).')
+            exit $LASTEXITCODE
+        }
+    }
+
+    Write-Output ('=== ' + $banner + ': complete ===')
+}
+
 if ((-not $DryRun) -and (-not (Test-IsAdmin))) {
     Write-Error 'install.ps1 must be run as Administrator (or pass -DryRun to preview).'
     exit 2
+}
+
+if ($ResetState) {
+    Invoke-ResetState -DryRun:$DryRun
 }
 
 $ExpectedLoc = $ExpectedLoc.Trim().ToUpperInvariant()

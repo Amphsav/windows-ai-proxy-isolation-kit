@@ -74,6 +74,19 @@ Claude Desktop MSIX uses Windows file virtualization: the config file you may kn
 
 ---
 
+## Integration with `install.ps1 -ResetState` (T-54)
+
+`scripts/install.ps1` exposes a `-ResetState` switch that runs this script **before Phase 1 of the installer**, in the correct order to avoid the HRESULT `0x80073CF6` wedged-package trap:
+
+1. **Fail-fast if Claude is running.** `Get-Process claude, Claude, claude-desktop` is checked; a live process refuses with exit 2 (DryRun warns only).
+2. **Prompt (Y/N) to `Remove-AppxPackage` Claude MSIX first.** The installer calls `Get-AppxPackage -AllUsers Claude*` and, if any package is registered, shows an interactive prompt. Unregistering **before** the state wipe is what prevents the half-dead MSIX state (installed package + wiped user data) that breaks the next MSIX install with HRESULT `0x80073CF6` (claudeissues `#56949`, `#66635`, `#73505`, `#87314`). Answering `N` is allowed but logs a warning; recovery after a `0x80073CF6` failure requires Safe Mode + `Remove-AppxPackage -AllUsers` + manual `WindowsApps` folder cleanup.
+3. **Invoke `clean-claude-state.ps1 -Execute -SkipConfirmation`.** No other flags are passed through — users who need `-IncludeCredentials`, `-IncludeProjectClaudeDirs`, or `-CleanTimeMcp` should run this script directly instead. The exit code is propagated; a non-zero return aborts the install so the quarantine can be inspected before retry.
+4. **No auto-reinstall of Claude Desktop MSIX.** That remains a separate user action (`winget install` or manual download).
+
+**Dry-run preview.** `powershell.exe -File install.ps1 -ResetState -DryRun -ConfPath <fake> -ExpectedLoc US` prints the full `ResetState DRY-RUN` plan (which packages would be unregistered, that `clean-claude-state.ps1 -Execute -SkipConfirmation` would be invoked) and then continues into the normal installer path (which still errors on the fake .conf, as expected).
+
+---
+
 ## Quarantine model
 
 - **Move-Item, never Remove-Item.** Every path the script touches ends up in `%LOCALAPPDATA%\VPN-Guard\quarantine\claude-state\<timestamp>\<flattened-origin-path>\`. The original location is gone, but the data is intact.
