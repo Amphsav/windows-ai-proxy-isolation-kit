@@ -121,6 +121,9 @@ Because app-scoped rules match specific executable paths. In `v2.3`, configure `
 | [scripts/vpn-watchdog.ps1](scripts/vpn-watchdog.ps1) | Smart S0/boot watchdog with anti-flapping Circuit-Breaker and `SleepKill` (`PT0S`). |
 | [scripts/test-zero-leak-pktmon.ps1](scripts/test-zero-leak-pktmon.ps1) | Packet-level `pktmon` zero-leak proof + positive Wi-Fi control (JSON verdict). |
 | [scripts/rollback.ps1](scripts/rollback.ps1) | Safe emergency rollback (releases IFEO pre-mutex, closes AI apps, removes only `VPN-Guard-*` rules). |
+| [scripts/firewall-policy.ps1](scripts/firewall-policy.ps1) | WFP executor for `ProbeSyntax`, `LockTunnel`, `LockSetupPIA`, `AllowBackupPIA`, `Status`, `Remove` — called by `install.ps1` phase 7 and by the scheduled watchdog. |
+| [scripts/register-tasks.ps1](scripts/register-tasks.ps1) | Registers the three Scheduled Tasks via XML (`VPN-Guard-Watchdog-Boot`, `-Watchdog`, `-SleepKill`), principal `S-1-5-18` (SYSTEM), full trigger coverage (Kernel-Power 42/506/507, Power-Troubleshooter 1, NetworkProfile 10000, Boot+Logon). |
+| [scripts/ai-guard.ps1](scripts/ai-guard.ps1) | `SleepKill` action — called by the Kernel-Power 42/506 trigger to close AI apps on sleep. |
 | [scripts/scrapers/](scripts/scrapers/) | Fail-closed secondary proxy wrapper templates for `cloakbrowser` / `Scrapling`. |
 
 ---
