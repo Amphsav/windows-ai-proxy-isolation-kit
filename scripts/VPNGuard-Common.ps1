@@ -731,11 +731,35 @@ function Get-OutboundSnapshot {
     return ($parts -join ',')
 }
 
+function Test-ForeignKillSwitchPresent {
+    # T-32: detect best-effort markers for other known AI kill-switch kits so we do not
+    # silently reset their DefaultOutboundAction=Block. Match on DisplayName prefixes;
+    # absence of a match means "we don't know of any", not "there are none".
+    $markers = @('ClaudeGuard*', 'Guardian-Switch*', 'CCNest*', 'claude-desktop-killswitch*')
+    $hits = @(Get-NetFirewallRule -ErrorAction SilentlyContinue | Where-Object {
+        $dn = [string]$_.DisplayName
+        $matched = $false
+        foreach ($m in $markers) { if ($dn -like $m) { $matched = $true; break } }
+        $matched
+    })
+    return ,$hits
+}
+
 function Invoke-EnsureOutboundAllow {
+    param([switch]$AllowResetOfForeignBlock)
+    $foreignRules = @(Test-ForeignKillSwitchPresent)
     $changed = New-Object System.Collections.Generic.List[string]
     foreach ($name in @('Domain', 'Private', 'Public')) {
         $profile = Get-NetFirewallProfile -Name $name
         if ([string]$profile.DefaultOutboundAction -eq 'Block') {
+            # T-32: do not silently steal another vendor's kill-switch invariant.
+            # If their marker rules exist and the caller did not explicitly override,
+            # leave the profile Block'ed and return a distinct status so the caller
+            # (watchdog / install) can log it.
+            if (($foreignRules.Count -gt 0) -and (-not $AllowResetOfForeignBlock)) {
+                Write-Warning ('T-32: profile=' + $name + ' DefaultOutboundAction=Block AND another vendor kill-switch detected (' + $foreignRules.Count + ' rules, first: ' + ([string]$foreignRules[0].DisplayName) + '). Pass -AllowResetOfForeignBlock to override.')
+                return 'OUTBOUND_REFUSED_FOREIGN_KILLSWITCH'
+            }
             Set-NetFirewallProfile -Name $name -DefaultOutboundAction Allow -DefaultInboundAction Block -Enabled True -ErrorAction Stop
             $changed.Add($name) | Out-Null
         }
