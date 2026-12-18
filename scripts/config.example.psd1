@@ -59,4 +59,12 @@
 
     # Optional extra executable paths to lock to the tunnel (e.g., custom portable Node/Python/browser paths)
     ExtraBlockedExePaths         = @()
+
+    # T-26: optional extra Windows user profile roots to scan on top of what HKLM\SOFTWARE\Microsoft\Windows NT\CurrentVersion\ProfileList lists.
+    # Watchdog's scheduled tasks run as SYSTEM, so $env:USERPROFILE expands to systemprofile and misses real user AI binaries.
+    # Default (empty) relies only on the registry (canonical Windows source of truth). Supply absolute profile roots here
+    # when a profile has been relocated (D:\Users\<name>), or to supplement a cached domain profile. Each path is verified
+    # to exist and contain NTUSER.DAT is NOT required for these overrides (admin override wins over profile-shape check).
+    # Example: @('D:\Users\alice', 'E:\RelocatedProfiles\bob')
+    AdditionalUserProfiles       = @()
 }
