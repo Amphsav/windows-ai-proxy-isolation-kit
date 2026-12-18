@@ -111,6 +111,11 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File "C:\ProgramData\VPN-Guar
 
 ---
 
+### Я хочу архитектурную изоляцию — AI в своей VM, VPN в отдельной VM, хост нетронут. Поддерживается?
+Да — как опциональный рецепт **Variant A** в дополнение к дефолтному хостовому **Variant B** (WFP + IFEO + сторож). Variant A — это OpenWrt gateway VM на Private Virtual Switch с VPN внутри неё (nftables fail-closed, нет forwarding `lan → wan`) и Windows 11 Pro Workspace VM с ТОЛЬКО Private NIC — если любая VM падает, Workspace физически оффлайн. `apply-os-hygiene.ps1` и `pre-launch-ip-guard.ps1` работают внутри Workspace так же, как на голом хосте. Требования: Windows 11 Pro/Enterprise + 16 GB RAM + 50 GB SSD + накладной расход вложенной виртуализации ~5-10% CPU. Пошаговый рецепт (6 фаз, troubleshooting matrix, известные ограничения) — в **[docs/HYPER-V-GATEWAY-PRESET.md](docs/HYPER-V-GATEWAY-PRESET.md)**.
+
+---
+
 ## Карта репозитория
 
 | Файл | Описание |
@@ -137,6 +142,7 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File "C:\ProgramData\VPN-Guar
 | [scripts/buttons/claude-cli-guarded.cmd](scripts/buttons/claude-cli-guarded.cmd) | Wrapper для Claude Code CLI — запускает `pre-launch-ip-guard.ps1 -Mode Block -Quiet` и при exit `0` стартует `claude` в новом `cmd.exe` окне; для нестандартной установки — env `CLAUDE_CLI_EXE`. Копируется `install.ps1` в `%ProgramData%\VPN-Guard\`, Desktop `.lnk` — "Claude Code (Guarded)". |
 | [scripts/buttons/claude-desktop-guarded.cmd](scripts/buttons/claude-desktop-guarded.cmd) | Wrapper для Claude Desktop (MSIX) — запускает `pre-launch-ip-guard.ps1 -Mode Block -Quiet` и при exit `0` дёргает зарегистрированный `claude:` URI handler; fallback — `shell:AppsFolder\Claude_pzs8sxrjxfjjc!App`. Копируется `install.ps1` в `%ProgramData%\VPN-Guard\`, Desktop `.lnk` — "Claude Desktop (Guarded)". |
 | [docs/PRE-LAUNCH-GUARD-WIRING.md](docs/PRE-LAUNCH-GUARD-WIRING.md) | Инструкция по wiring pre-launch IP guard — два Desktop shortcut, Scheduled Task `VPN-Guard-PreLaunchIpGuard` (Logon + NetworkProfile 10000), refresh baseline через `vpn-watchdog.ps1`, troubleshooting matrix, как отключить, известные ограничения. |
+| [docs/HYPER-V-GATEWAY-PRESET.md](docs/HYPER-V-GATEWAY-PRESET.md) | Опциональный рецепт **Variant A** архитектурной изоляции — OpenWrt gateway VM (Private Virtual Switch + nftables fail-closed + VPN внутри gateway) + Windows 11 Pro Workspace Guest VM (Gen2, TPM 2.0, только Private NIC, локаль en-US) запускают внутри `apply-os-hygiene.ps1` и `pre-launch-ip-guard.ps1`. Шесть фаз, конвертация через qemu-img, troubleshooting matrix, известные ограничения (Windows Home не поддерживается, ~5-10% накладной расход вложенной виртуализации). Только docs — скриптов в этом пресете нет. |
 | [scripts/firewall-policy.ps1](scripts/firewall-policy.ps1) | Исполнитель WFP для `ProbeSyntax`, `LockTunnel`, `LockSetupPIA`, `AllowBackupPIA`, `Status`, `Remove` — вызывается `install.ps1` фаза 7 и запланированным сторожем. |
 | [scripts/register-tasks.ps1](scripts/register-tasks.ps1) | Регистрирует три задачи Планировщика через XML (`VPN-Guard-Watchdog-Boot`, `-Watchdog`, `-SleepKill`), principal `S-1-5-18` (SYSTEM), полное покрытие триггеров (Kernel-Power 42/506/507, Power-Troubleshooter 1, NetworkProfile 10000, Boot+Logon). |
 | [scripts/ai-guard.ps1](scripts/ai-guard.ps1) | Действие `SleepKill` — вызывается триггером Kernel-Power 42/506 для закрытия ИИ-приложений при переходе в сон. |
