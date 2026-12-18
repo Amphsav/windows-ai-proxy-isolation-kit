@@ -46,7 +46,17 @@ function Invoke-WatchdogBody {
     try {
         Invoke-EnsureOutboundAllow | Out-Null
         if ($OnBoot) {
-            Remove-ManualOffFlag
+            # T-36: preserve user's deliberate "VPN OFF" choice across reboot. If the
+            # manual_off.flag was set before shutdown, do NOT clear it and do NOT start
+            # the tunnel — keep AI locked, let Wi-Fi/Edge stay alive. The user re-enables
+            # VPN with `vpn-toggle.ps1 ON`.
+            if (Test-ManualOffFlag) {
+                if (-not (Test-LocalLaunchBlockFlag)) {
+                    try { Disable-LocalBrowserLaunchBlock | Out-Null } catch { }
+                }
+                Write-GuardLog 'vpn-watchdog.log' 'onboot manual-off-preserved'
+                return 0
+            }
             Clear-WatchdogStateFiles
             if (-not (Test-AiBlockLockedToIp -ExpectedIp $script:TunnelIp)) {
                 $applied = Invoke-LockAwgRules
@@ -59,7 +69,7 @@ function Invoke-WatchdogBody {
             if ($svc -and ($svc.Status -ne 'Running')) {
                 Start-AwgTunnelService
             }
-            Write-GuardLog 'vpn-watchdog.log' 'onboot tunnel-started flag-cleared'
+            Write-GuardLog 'vpn-watchdog.log' 'onboot tunnel-started'
             return 0
         }
         if (Test-ManualOffFlag) {
