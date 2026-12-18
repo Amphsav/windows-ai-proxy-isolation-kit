@@ -50,6 +50,32 @@ if ((-not $DryRun) -and (-not (Test-IsAdmin))) {
     exit 2
 }
 
+function Test-ClaudeTimeMcp {
+    # T-05: the official "time" MCP server injects the user's local timezone
+    # into every tool-descriptor Claude sees. This is an unnecessary fingerprint
+    # for users operating behind a US exit tunnel. Scan the two config files
+    # (desktop and code) for an enabled "time" entry and warn.
+    $probes = @(
+        (Join-Path $env:APPDATA 'Claude\claude_desktop_config.json'),
+        (Join-Path $env:USERPROFILE '.claude.json')
+    )
+    $warned = $false
+    foreach ($p in $probes) {
+        if (-not (Test-Path -LiteralPath $p)) { continue }
+        try {
+            $raw = [System.IO.File]::ReadAllText($p)
+            if ([string]::IsNullOrWhiteSpace($raw)) { continue }
+            # Lightweight regex probe: avoid full JSON parse so a malformed file
+            # does not prevent the warning. Matches "time": { ... } inside mcpServers.
+            if ($raw -match '"mcpServers"\s*:\s*\{[\s\S]*?"time"\s*:\s*\{') {
+                Write-Warning ('T-05 time MCP: "time" mcpServer entry found in ' + $p + '. This injects the local timezone into every Claude tool-descriptor. Remove the "time" entry from mcpServers to avoid leaking TZ to the vendor.')
+                $warned = $true
+            }
+        } catch { }
+    }
+    if (-not $warned) { Write-Output 'T-05 time-MCP scan: OK (no "time" mcpServers entry found).' }
+}
+
 function Test-ClaudeEnvTraps {
     # T-04: warn on "ловушка нуля" — Anthropic's env vars
     # (CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC, DISABLE_TELEMETRY, DISABLE_ERROR_REPORTING,
@@ -72,6 +98,7 @@ function Test-ClaudeEnvTraps {
 }
 
 Test-ClaudeEnvTraps
+Test-ClaudeTimeMcp
 
 if ($All) {
     $DisableIPv6 = $true
