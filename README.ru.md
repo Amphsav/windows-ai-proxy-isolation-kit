@@ -97,6 +97,32 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File "C:\ProgramData\VPN-Guar
 
 ---
 
+## Карта репозитория
+
+| Файл | Описание |
+|---|---|
+| [README.md](README.md) · [README.ru.md](README.ru.md) · [README.zh-CN.md](README.zh-CN.md) | Трёхъязычный обзор проекта и SEO FAQ (EN / RU / ZH). |
+| [docs/AI-SETUP-MASTER-PROMPT-EN.md](docs/AI-SETUP-MASTER-PROMPT-EN.md) · [RU](docs/AI-SETUP-MASTER-PROMPT-RU.md) · [ZH](docs/AI-SETUP-MASTER-PROMPT-ZH.md) | Промпт для ИИ-ассистента «под ключ» (Phase 0a опрос браузер/антивирус + 7 безопасных фаз). |
+| [docs/MANUAL-CHECKLIST-EN.md](docs/MANUAL-CHECKLIST-EN.md) · [RU](docs/MANUAL-CHECKLIST-RU.md) · [ZH](docs/MANUAL-CHECKLIST-ZH.md) | Полный чек-лист ручной проверки обычным языком (IPv6, DNS/DoH, Ping/RTT/MTU/JA4T, NTP/TZ/`countryid_at_install`, WebRTC, AV TLS MITM, Google-аккаунт и мобильная сеть). |
+| [docs/CHECKLIST-HUMAN-AND-AI-RU.md](docs/CHECKLIST-HUMAN-AND-AI-RU.md) | Полный 4-уровневый технический справочник аудита маркеров (русский). |
+| [docs/AI-AGENT-READONLY-AUDIT-PROMPT-RU.md](docs/AI-AGENT-READONLY-AUDIT-PROMPT-RU.md) | Детерминированный 7-блочный read-only PowerShell-промпт аудита для быстрых Flash-моделей. |
+| [docs/ARCHITECTURE-AND-POSTMORTEM-LESSONS-RU.md](docs/ARCHITECTURE-AND-POSTMORTEM-LESSONS-RU.md) | Постмортем 5 фатальных антипаттернов Windows Kill Switch и математика `Variant B`. |
+| [docs/CLAUDE-DESKTOP-ADMIN-CONFIG.md](docs/CLAUDE-DESKTOP-ADMIN-CONFIG.md) | Опциональная защита от supply-chain атак через managed-config реестр-политики Claude Desktop (desktop extensions, plugin marketplaces, локальные MCP-серверы). |
+| [scripts/install.ps1](scripts/install.ps1) | Инсталлятор «под ключ» (`-DryRun`, автоопределение AmneziaWG/WireGuard, SID ACL-блокировка `.conf`, чистая переустановка туннеля, ярлыки `.lnk` на Рабочий стол). |
+| [scripts/config.example.psd1](scripts/config.example.psd1) | Шаблон конфигурации без секретов (`AiBrowserPaths`, `LocalOnlyBrowserPaths`, `SingleBrowserMode`, `EnableLocalBrowserLaunchBlock`, `AvProduct`). |
+| [scripts/VPNGuard-Common.ps1](scripts/VPNGuard-Common.ps1) | Основная библиотека: математика IPv4 range/CIDR complement, 7 IPv6-префиксов, инкрементальное применение WFP через CIM, обнаружение MSIX/CLI/Comet, менеджер IFEO `FilterFullPath`. |
+| [scripts/apply-os-hygiene.ps1](scripts/apply-os-hygiene.ps1) | Автоматизация гигиены Windows 10/11 (IPv6, DNS/`-UseDhcpWifiDns`, SMHNR, TZ/`GeoId`, запрет доступа к геолокации, S0 Disconnected, политики Chrome/Edge, ручная блокировка GoogleUpdater). |
+| [scripts/vpn-toggle.ps1](scripts/vpn-toggle.ps1) | Безопасный обработчик `On` / `Off` / `BackupPIA` с авто-рестартом по stale handshake, жизненным циклом IFEO и сохранением Wi-Fi при сбое. |
+| [scripts/vpn-watchdog.ps1](scripts/vpn-watchdog.ps1) | Умный сторож S0/boot с anti-flapping Circuit-Breaker и `SleepKill` (`PT0S`). |
+| [scripts/test-zero-leak-pktmon.ps1](scripts/test-zero-leak-pktmon.ps1) | Доказательство 0 утечек пакетным `pktmon` + positive Wi-Fi control (JSON-verdict). |
+| [scripts/rollback.ps1](scripts/rollback.ps1) | Безопасный аварийный откат (освобождает IFEO до mutex, закрывает ИИ-приложения, удаляет только правила `VPN-Guard-*`). |
+| [scripts/firewall-policy.ps1](scripts/firewall-policy.ps1) | Исполнитель WFP для `ProbeSyntax`, `LockTunnel`, `LockSetupPIA`, `AllowBackupPIA`, `Status`, `Remove` — вызывается `install.ps1` фаза 7 и запланированным сторожем. |
+| [scripts/register-tasks.ps1](scripts/register-tasks.ps1) | Регистрирует три задачи Планировщика через XML (`VPN-Guard-Watchdog-Boot`, `-Watchdog`, `-SleepKill`), principal `S-1-5-18` (SYSTEM), полное покрытие триггеров (Kernel-Power 42/506/507, Power-Troubleshooter 1, NetworkProfile 10000, Boot+Logon). |
+| [scripts/ai-guard.ps1](scripts/ai-guard.ps1) | Действие `SleepKill` — вызывается триггером Kernel-Power 42/506 для закрытия ИИ-приложений при переходе в сон. |
+| [scripts/scrapers/](scripts/scrapers/) | Шаблоны fail-closed secondary proxy wrapper для `cloakbrowser` / `Scrapling`. |
+
+---
+
 ## Дисклеймер и лицензия
 
 Репозиторий предназначен исключительно для **технической сетевой изоляции, диагностики утечек и контроля маршрутизации трафика** на собственном оборудовании под Windows 10/11. Лицензия: [MIT](LICENSE).

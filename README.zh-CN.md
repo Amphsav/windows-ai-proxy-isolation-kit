@@ -89,6 +89,32 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File "C:\ProgramData\VPN-Guar
 
 ---
 
+## 仓库结构
+
+| 文件 | 说明 |
+|---|---|
+| [README.md](README.md) · [README.ru.md](README.ru.md) · [README.zh-CN.md](README.zh-CN.md) | 三语项目总览与 SEO FAQ（EN / RU / ZH）。 |
+| [docs/AI-SETUP-MASTER-PROMPT-EN.md](docs/AI-SETUP-MASTER-PROMPT-EN.md) · [RU](docs/AI-SETUP-MASTER-PROMPT-RU.md) · [ZH](docs/AI-SETUP-MASTER-PROMPT-ZH.md) | 一键式 AI 助手部署提示词（Phase 0a 浏览器/杀软问询 + 7 个安全阶段）。 |
+| [docs/MANUAL-CHECKLIST-EN.md](docs/MANUAL-CHECKLIST-EN.md) · [RU](docs/MANUAL-CHECKLIST-RU.md) · [ZH](docs/MANUAL-CHECKLIST-ZH.md) | 完整的人工核验清单（IPv6、DNS/DoH、Ping/RTT/MTU/JA4T、NTP/TZ/`countryid_at_install`、WebRTC、杀软 TLS MITM、Google 账号与移动网络）。 |
+| [docs/CHECKLIST-HUMAN-AND-AI-RU.md](docs/CHECKLIST-HUMAN-AND-AI-RU.md) | 完整的 4 层技术指纹审计参考（俄语）。 |
+| [docs/AI-AGENT-READONLY-AUDIT-PROMPT-RU.md](docs/AI-AGENT-READONLY-AUDIT-PROMPT-RU.md) | 确定性 7 块只读 PowerShell 审计提示词（面向快速 Flash 级别模型）。 |
+| [docs/ARCHITECTURE-AND-POSTMORTEM-LESSONS-RU.md](docs/ARCHITECTURE-AND-POSTMORTEM-LESSONS-RU.md) | 5 个致命 Windows Kill Switch 反模式复盘与 `Variant B` 数学分析。 |
+| [docs/CLAUDE-DESKTOP-ADMIN-CONFIG.md](docs/CLAUDE-DESKTOP-ADMIN-CONFIG.md) | 通过 Claude Desktop managed-config 注册表策略可选加固供应链（desktop extensions、plugin marketplaces、本地 MCP 服务器）。 |
+| [scripts/install.ps1](scripts/install.ps1) | 一键安装器（`-DryRun`、AmneziaWG/WireGuard 自动识别、`.conf` SID ACL 锁定、隧道干净重装、桌面 `.lnk` 快捷方式）。 |
+| [scripts/config.example.psd1](scripts/config.example.psd1) | 零机密配置模板（`AiBrowserPaths`、`LocalOnlyBrowserPaths`、`SingleBrowserMode`、`EnableLocalBrowserLaunchBlock`、`AvProduct`）。 |
+| [scripts/VPNGuard-Common.ps1](scripts/VPNGuard-Common.ps1) | 核心库：IPv4 范围/CIDR 补码数学、7 个 IPv6 前缀、通过 CIM 的 WFP 增量下发、MSIX/CLI/Comet 发现、IFEO `FilterFullPath` 管理器。 |
+| [scripts/apply-os-hygiene.ps1](scripts/apply-os-hygiene.ps1) | Windows 10/11 自动化防泄漏配置（IPv6、DNS/`-UseDhcpWifiDns`、SMHNR、TZ/`GeoId`、拒绝位置访问、S0 Disconnected、Chrome/Edge 策略、手动锁定 GoogleUpdater）。 |
+| [scripts/vpn-toggle.ps1](scripts/vpn-toggle.ps1) | 安全的 `On` / `Off` / `BackupPIA` 处理器，支持过期握手自动重启、IFEO 生命周期管理、故障时保留 Wi-Fi。 |
+| [scripts/vpn-watchdog.ps1](scripts/vpn-watchdog.ps1) | 智能 S0/启动守护进程，含防抖动 Circuit-Breaker 和 `SleepKill`（`PT0S`）。 |
+| [scripts/test-zero-leak-pktmon.ps1](scripts/test-zero-leak-pktmon.ps1) | 数据包级 `pktmon` 零泄漏证明 + 正向 Wi-Fi 对照（JSON 结果）。 |
+| [scripts/rollback.ps1](scripts/rollback.ps1) | 安全的紧急回滚（先于互斥锁释放 IFEO、关闭 AI 应用、仅清理 `VPN-Guard-*` 规则）。 |
+| [scripts/firewall-policy.ps1](scripts/firewall-policy.ps1) | WFP 执行器，支持 `ProbeSyntax`、`LockTunnel`、`LockSetupPIA`、`AllowBackupPIA`、`Status`、`Remove`——由 `install.ps1` 第 7 阶段和计划任务守护进程调用。 |
+| [scripts/register-tasks.ps1](scripts/register-tasks.ps1) | 通过 XML 注册三个计划任务（`VPN-Guard-Watchdog-Boot`、`-Watchdog`、`-SleepKill`），主体 `S-1-5-18`（SYSTEM），完整触发器覆盖（Kernel-Power 42/506/507、Power-Troubleshooter 1、NetworkProfile 10000、Boot+Logon）。 |
+| [scripts/ai-guard.ps1](scripts/ai-guard.ps1) | `SleepKill` 动作——由 Kernel-Power 42/506 触发器调用，用于在系统休眠时关闭 AI 应用。 |
+| [scripts/scrapers/](scripts/scrapers/) | `cloakbrowser` / `Scrapling` 的 fail-closed 二级代理包装模板。 |
+
+---
+
 ## 免责声明与许可协议
 
 本仓库仅用于自有 Windows 10/11 设备的**技术性网络出口隔离、泄漏诊断与流量路由控制**，不包含任何验证码绕过、支付欺诈或违规内容。基于 [MIT License](LICENSE) 开源。
