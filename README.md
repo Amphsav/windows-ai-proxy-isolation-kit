@@ -101,6 +101,9 @@ Instead of blocking all outbound traffic on the entire operating system, an app-
 ### Why can Firefox or Yandex still leak if only `chrome.exe` is firewalled?
 Because app-scoped rules match specific executable paths. In `v2.3`, configure `LocalOnlyBrowserPaths` in `config.psd1`: while VPN is ON, those local browsers are blocked both from tunnel egress (WFP `VPN-Guard-LocalOnly`) and from launching at all via Windows IFEO (`UseFilter = 1` + `FilterFullPath` + `VPNGuardRb = 1`), and are automatically unlocked on `VPN OFF`, Circuit-Breaker pause, or `rollback.ps1`.
 
+### How does this kit defend against supply-chain attacks on AI developer tools themselves (Cursor marketplace `Anthropic.claude-code` 2.1.312 / 2.1.313 on 2026-10-29, Vite `_sw_rpc` CVE-2026-140097)?
+It does not — the kernel-level WFP rules only block tunnel egress, not malicious code that runs *inside* a trusted Claude Desktop process after a compromised extension or marketplace delivers it. For the complementary supply-chain layer (Anthropic's managed-config registry policies that gate desktop extensions, plugin marketplaces, and local MCP servers), see **[docs/CLAUDE-DESKTOP-ADMIN-CONFIG.md](docs/CLAUDE-DESKTOP-ADMIN-CONFIG.md)**.
+
 ---
 
 ## Repository Map
@@ -113,6 +116,7 @@ Because app-scoped rules match specific executable paths. In `v2.3`, configure `
 | [docs/CHECKLIST-HUMAN-AND-AI-RU.md](docs/CHECKLIST-HUMAN-AND-AI-RU.md) | Full 4-tier technical marker audit reference (Russian). |
 | [docs/AI-AGENT-READONLY-AUDIT-PROMPT-RU.md](docs/AI-AGENT-READONLY-AUDIT-PROMPT-RU.md) | Deterministic 7-block read-only PowerShell audit prompt for fast Flash-class models. |
 | [docs/ARCHITECTURE-AND-POSTMORTEM-LESSONS-RU.md](docs/ARCHITECTURE-AND-POSTMORTEM-LESSONS-RU.md) | Postmortem of 5 fatal Windows Kill Switch anti-patterns & `Variant B` math. |
+| [docs/CLAUDE-DESKTOP-ADMIN-CONFIG.md](docs/CLAUDE-DESKTOP-ADMIN-CONFIG.md) | Optional supply-chain hardening via Claude Desktop managed-config registry policies (desktop extensions, plugin marketplaces, local MCP servers). |
 | [scripts/install.ps1](scripts/install.ps1) | Turnkey installer (`-DryRun`, AmneziaWG/WireGuard auto-detect, `.conf` SID ACL lock, clean tunnel re-install, Desktop `.lnk` shortcuts). |
 | [scripts/config.example.psd1](scripts/config.example.psd1) | Zero-secret configuration template (`AiBrowserPaths`, `LocalOnlyBrowserPaths`, `SingleBrowserMode`, `EnableLocalBrowserLaunchBlock`, `AvProduct`). |
 | [scripts/VPNGuard-Common.ps1](scripts/VPNGuard-Common.ps1) | Core library: IPv4 range/CIDR complement math, 7 IPv6 prefixes, incremental CIM WFP apply, MSIX/CLI/Comet discovery, IFEO `FilterFullPath` manager. |
