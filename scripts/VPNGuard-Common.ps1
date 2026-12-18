@@ -25,6 +25,12 @@ $script:SingleBrowserMode = $false
 $script:EnableLocalBrowserLaunchBlock = $true
 $script:AvProduct = 'WindowsDefender'
 $script:ExtraBlockedExePaths = @()
+# T-26: extra Windows profile roots the admin wants watchdog to scan on top of
+# whatever HKLM\SOFTWARE\Microsoft\Windows NT\CurrentVersion\ProfileList lists.
+# Useful for a profile relocated to D:\Users\<name>, or for a cached domain profile
+# the admin wants to supplement explicitly. Default stays empty, so Get-WindowsUserProfilePaths
+# relies solely on the registry (the canonical source of truth).
+$script:AdditionalUserProfiles = @()
 $script:Piactl = 'C:\Program Files\Private Internet Access\piactl.exe'
 $script:V6BlockPrefixes = @('2000::/3', 'fc00::/7', 'fe80::/10', '::ffff:0:0/96', '64:ff9b::/96', '64:ff9b:1::/48', '100::/64')
 
@@ -111,6 +117,9 @@ if ($null -ne $script:ConfigPath) {
         }
         if ($__cfg.ContainsKey('ExtraBlockedExePaths') -and $null -ne $__cfg.ExtraBlockedExePaths) {
             $script:ExtraBlockedExePaths = @($__cfg.ExtraBlockedExePaths | ForEach-Object { [string]$_ } | Where-Object { -not [string]::IsNullOrWhiteSpace($_) })
+        }
+        if ($__cfg.ContainsKey('AdditionalUserProfiles') -and $null -ne $__cfg.AdditionalUserProfiles) {
+            $script:AdditionalUserProfiles = @($__cfg.AdditionalUserProfiles | ForEach-Object { [string]$_ } | Where-Object { -not [string]::IsNullOrWhiteSpace($_) })
         }
     } catch {
         # v2.3 fix (T-29): surface config.psd1 parse failures instead of silently continuing on defaults.
@@ -574,6 +583,83 @@ function Invoke-DirCapture {
     return @($result)
 }
 
+function Get-WindowsUserProfilePaths {
+    # T-26: returns absolute profile root paths for every real Windows user account
+    # on this machine (per-user %USERPROFILE% directories). Service accounts and ghost
+    # profiles are excluded. Called by Get-AiExeTargets instead of $env:USERPROFILE
+    # because scheduled tasks register under <UserId>S-1-5-18</UserId> (register-tasks.ps1)
+    # and $env:USERPROFILE under SYSTEM resolves to C:\Windows\System32\config\systemprofile
+    # which holds no AI executables.
+    #
+    # Source of truth: HKLM\SOFTWARE\Microsoft\Windows NT\CurrentVersion\ProfileList. Windows
+    # Setup writes it, Profile Service maintains State; WMI Win32_UserProfile is just a thin
+    # wrapper over the same registry key.
+    #
+    # Filters:
+    #   - S-1-5-18/19/20: LocalSystem / LocalService / NetworkService.
+    #   - SIDs not matching ^S-1-5-21-: skips BuiltIn, Virtual Accounts, anything not a
+    #     local-or-domain user account.
+    #   - ProfileImagePath missing or directory absent: broken / half-deleted profile.
+    #   - Directory lacks NTUSER.DAT: no user hive, treat as shell only.
+    #
+    # Config override ($script:AdditionalUserProfiles) appends extra roots - useful for a
+    # relocated profile (D:\Users\<name>) or a cached domain profile.
+    #
+    # Fallback: if enumeration returns 0 AND we are NOT running as S-1-5-18, include
+    # $env:USERPROFILE so install.ps1 on a registry-locked host still works. Under SYSTEM
+    # an empty return bubbles up to LockTunnel's "no AI executables found" refusal, which
+    # is safer than publishing WFP rules that cover zero user binaries.
+    $profiles = New-Object System.Collections.Generic.List[string]
+    $seenPaths = @{}
+
+    try {
+        $listKey = 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\ProfileList'
+        $subkeys = Get-ChildItem -Path $listKey -ErrorAction Stop
+        foreach ($sub in $subkeys) {
+            $sid = $sub.PSChildName
+            if ($sid -in @('S-1-5-18', 'S-1-5-19', 'S-1-5-20')) { continue }
+            if ($sid -notmatch '^S-1-5-21-') { continue }
+            $imagePath = $null
+            try {
+                $imagePath = (Get-ItemProperty -Path $sub.PSPath -Name ProfileImagePath -ErrorAction Stop).ProfileImagePath
+            } catch { continue }
+            if ([string]::IsNullOrWhiteSpace($imagePath)) { continue }
+            $expanded = [System.Environment]::ExpandEnvironmentVariables($imagePath)
+            if (-not (Test-Path -LiteralPath $expanded -PathType Container)) { continue }
+            if (-not (Test-Path -LiteralPath (Join-Path $expanded 'NTUSER.DAT'))) { continue }
+            $key = $expanded.ToLowerInvariant().TrimEnd('\')
+            if ($seenPaths.ContainsKey($key)) { continue }
+            $seenPaths[$key] = $true
+            $profiles.Add($expanded) | Out-Null
+        }
+    } catch {
+        try {
+            Write-GuardLog 'vpn-watchdog.log' ('WARN Get-WindowsUserProfilePaths registry enumeration failed: ' + $_.Exception.Message)
+        } catch { }
+    }
+
+    foreach ($extra in @($script:AdditionalUserProfiles)) {
+        if ([string]::IsNullOrWhiteSpace($extra)) { continue }
+        if (-not (Test-Path -LiteralPath $extra -PathType Container)) { continue }
+        $key = $extra.ToLowerInvariant().TrimEnd('\')
+        if ($seenPaths.ContainsKey($key)) { continue }
+        $seenPaths[$key] = $true
+        $profiles.Add($extra) | Out-Null
+    }
+
+    if ($profiles.Count -eq 0) {
+        $currentSid = $null
+        try { $currentSid = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value } catch { $currentSid = $null }
+        if (($currentSid -ne 'S-1-5-18') -and (-not [string]::IsNullOrWhiteSpace($env:USERPROFILE))) {
+            if (Test-Path -LiteralPath $env:USERPROFILE -PathType Container) {
+                $profiles.Add($env:USERPROFILE) | Out-Null
+            }
+        }
+    }
+
+    return @($profiles)
+}
+
 function Get-AiExeTargets {
     $found = New-Object System.Collections.Generic.List[string]
     $seen = @{}
@@ -607,21 +693,23 @@ function Get-AiExeTargets {
         $found.Add($full) | Out-Null
     }
 
-    $literals = @(
+    # T-26: $env:USERPROFILE / $env:LOCALAPPDATA / $env:APPDATA under SYSTEM resolve to
+    # C:\Windows\System32\config\systemprofile[\AppData\Local|\Roaming], which hold no AI
+    # executables. Watchdog's four scheduled tasks register under <UserId>S-1-5-18</UserId>
+    # (register-tasks.ps1), so a direct use of those variables silently misses real user AI
+    # binaries. Machine-scoped paths ($env:ProgramFiles, C:\Program Files\WindowsApps,
+    # GoogleUpdater) stay outside the per-profile loop; user-scoped paths iterate over every
+    # profile Get-WindowsUserProfilePaths returns.
+
+    # Machine-wide literals (ProgramFiles chrome x64/x86, node).
+    $machineLiterals = @(
         (Join-Path $env:ProgramFiles 'Google\Chrome\Application\chrome.exe'),
         (Join-Path ${env:ProgramFiles(x86)} 'Google\Chrome\Application\chrome.exe'),
-        (Join-Path $env:LOCALAPPDATA 'Google\Chrome\Application\chrome.exe'),
-        (Join-Path $env:ProgramFiles 'nodejs\node.exe'),
-        (Join-Path $env:LOCALAPPDATA 'Programs\Python\Python312\python.exe'),
-        (Join-Path $env:LOCALAPPDATA 'Programs\Python\Python312\pythonw.exe'),
-        (Join-Path $env:LOCALAPPDATA 'Programs\Python\Python313\python.exe'),
-        (Join-Path $env:LOCALAPPDATA 'Programs\Python\Python313\pythonw.exe'),
-        (Join-Path $env:USERPROFILE '.local\bin\uv.exe'),
-        (Join-Path $env:LOCALAPPDATA 'agy\bin\agy.exe')
+        (Join-Path $env:ProgramFiles 'nodejs\node.exe')
     )
-    foreach ($literal in $literals) { Add-Target $literal }
+    foreach ($literal in $machineLiterals) { Add-Target $literal }
 
-    # User-supplied AI browser paths & custom executable paths from config.psd1
+    # User-supplied AI browser paths & custom executable paths from config.psd1 (always applied).
     foreach ($ab in @($script:AiBrowserPaths)) {
         Add-Target $ab -AnyLeaf
     }
@@ -629,36 +717,119 @@ function Get-AiExeTargets {
         Add-Target $extra -AnyLeaf
     }
 
-    $roots = @(
+    # Machine-wide roots.
+    $machineRoots = @(
         (Join-Path $env:ProgramFiles 'Google\Chrome'),
-        (Join-Path $env:ProgramFiles 'nodejs'),
-        (Join-Path $env:LOCALAPPDATA 'Programs'),
-        (Join-Path $env:LOCALAPPDATA 'ms-playwright'),
-        (Join-Path $env:LOCALAPPDATA 'cloakbrowser'),
-        (Join-Path $env:APPDATA 'uv'),
-        (Join-Path $env:APPDATA 'npm'),
-        (Join-Path $env:LOCALAPPDATA 'AnthropicClaude'),
-        (Join-Path $env:LOCALAPPDATA 'claude-cli'),
-        (Join-Path $env:LOCALAPPDATA 'OpenAI'),
-        (Join-Path $env:LOCALAPPDATA 'Cursor'),
-        (Join-Path $env:LOCALAPPDATA 'Windsurf'),
-        (Join-Path $env:LOCALAPPDATA 'Perplexity'),
-        (Join-Path $env:LOCALAPPDATA 'Microsoft\WinGet\Packages'),
-        (Join-Path $env:LOCALAPPDATA 'Microsoft\WindowsApps')
+        (Join-Path $env:ProgramFiles 'nodejs')
     )
-    foreach ($root in $roots) {
+    foreach ($root in $machineRoots) {
         foreach ($hit in @(Invoke-DirCapture -Root $root -Leaf '*.exe')) { Add-Target $hit }
     }
-    $uvTools = Join-Path $env:APPDATA 'uv\tools'
-    foreach ($hit in @(Invoke-DirCapture -Root $uvTools -Leaf '*.exe')) {
-        if ($hit.ToLowerInvariant() -match '\\scripts\\') { Add-Target $hit -AnyLeaf }
-    }
-    foreach ($hit in @(Invoke-DirCapture -Root 'C:\Program Files\WindowsApps' -Leaf 'claude.exe')) { Add-Target $hit }
-    foreach ($hit in @(Invoke-DirCapture -Root 'C:\Program Files\WindowsApps' -Leaf 'chrome-native-host.exe')) { Add-Target $hit }
-    foreach ($hit in @(Invoke-DirCapture -Root (Join-Path $env:LOCALAPPDATA 'Programs') -Leaf 'language_server*.exe')) { Add-Target $hit }
-    foreach ($hit in @(Invoke-DirCapture -Root (Join-Path $env:LOCALAPPDATA 'AnthropicClaude') -Leaf 'language_server*.exe')) { Add-Target $hit }
 
-    # Running AI/MCP processes (covers portable installs on D:\ etc.)
+    # Per-profile paths. Replaces the previous direct use of $env:USERPROFILE (5x),
+    # $env:LOCALAPPDATA (19x), and $env:APPDATA (6x) that all collapse to systemprofile
+    # under SYSTEM. $userLocal/$userRoam mirror the fixed FOLDERID_LocalAppData /
+    # FOLDERID_RoamingAppData layout (Windows locks these subpaths).
+    foreach ($profilePath in @(Get-WindowsUserProfilePaths)) {
+        $userLocal = Join-Path $profilePath 'AppData\Local'
+        $userRoam = Join-Path $profilePath 'AppData\Roaming'
+
+        $perProfileLiterals = @(
+            (Join-Path $userLocal 'Google\Chrome\Application\chrome.exe'),
+            (Join-Path $userLocal 'Programs\Python\Python312\python.exe'),
+            (Join-Path $userLocal 'Programs\Python\Python312\pythonw.exe'),
+            (Join-Path $userLocal 'Programs\Python\Python313\python.exe'),
+            (Join-Path $userLocal 'Programs\Python\Python313\pythonw.exe'),
+            (Join-Path $profilePath '.local\bin\uv.exe'),
+            (Join-Path $userLocal 'agy\bin\agy.exe')
+        )
+        foreach ($literal in $perProfileLiterals) { Add-Target $literal }
+
+        $perProfileRoots = @(
+            (Join-Path $userLocal 'Programs'),
+            (Join-Path $userLocal 'ms-playwright'),
+            (Join-Path $userLocal 'cloakbrowser'),
+            (Join-Path $userRoam 'uv'),
+            (Join-Path $userRoam 'npm'),
+            (Join-Path $userLocal 'AnthropicClaude'),
+            (Join-Path $userLocal 'claude-cli'),
+            (Join-Path $userLocal 'OpenAI'),
+            (Join-Path $userLocal 'Cursor'),
+            (Join-Path $userLocal 'Windsurf'),
+            (Join-Path $userLocal 'Perplexity'),
+            (Join-Path $userLocal 'Microsoft\WinGet\Packages'),
+            (Join-Path $userLocal 'Microsoft\WindowsApps')
+        )
+        foreach ($root in $perProfileRoots) {
+            foreach ($hit in @(Invoke-DirCapture -Root $root -Leaf '*.exe')) { Add-Target $hit }
+        }
+
+        $uvTools = Join-Path $userRoam 'uv\tools'
+        foreach ($hit in @(Invoke-DirCapture -Root $uvTools -Leaf '*.exe')) {
+            if ($hit.ToLowerInvariant() -match '\\scripts\\') { Add-Target $hit -AnyLeaf }
+        }
+
+        foreach ($hit in @(Invoke-DirCapture -Root (Join-Path $userLocal 'Programs') -Leaf 'language_server*.exe')) { Add-Target $hit }
+        foreach ($hit in @(Invoke-DirCapture -Root (Join-Path $userLocal 'AnthropicClaude') -Leaf 'language_server*.exe')) { Add-Target $hit }
+
+        # P0-hardening targeted additions (fast, no deep reparse-point recursion).
+        $perProfileP0 = @(
+            (Join-Path $profilePath '.local\bin\claude.exe'),
+            (Join-Path $userRoam 'npm\node_modules\@opencode\cli\bin\opencode.exe'),
+            (Join-Path $profilePath '.grok\bin\grok.exe')
+        )
+        foreach ($p0l in $perProfileP0) {
+            if (Test-Path -LiteralPath $p0l) {
+                $lk = $p0l.ToLowerInvariant()
+                if (-not $seen.ContainsKey($lk)) { $seen[$lk] = $true; $found.Add($p0l) | Out-Null }
+            }
+        }
+
+        $localBin = Join-Path $profilePath '.local\bin'
+        if (Test-Path -LiteralPath $localBin) {
+            Get-ChildItem -LiteralPath $localBin -Filter '*.exe' -File -ErrorAction SilentlyContinue | ForEach-Object {
+                $lk = $_.FullName.ToLowerInvariant()
+                if (-not $seen.ContainsKey($lk)) { $seen[$lk] = $true; $found.Add($_.FullName) | Out-Null }
+            }
+        }
+
+        $cloakRoot = Join-Path $profilePath '.cloakbrowser'
+        if (Test-Path -LiteralPath $cloakRoot) {
+            Get-ChildItem -LiteralPath $cloakRoot -Directory -ErrorAction SilentlyContinue | ForEach-Object {
+                Get-ChildItem -LiteralPath $_.FullName -Filter '*.exe' -File -ErrorAction SilentlyContinue | ForEach-Object {
+                    $lk = $_.FullName.ToLowerInvariant()
+                    if (-not $seen.ContainsKey($lk)) { $seen[$lk] = $true; $found.Add($_.FullName) | Out-Null }
+                }
+            }
+        }
+
+        # @opencode CLI binaries (bypasses \node_modules\ filter, covers platform packages).
+        $ocRoot = Join-Path $userRoam 'npm\node_modules\@opencode'
+        if (Test-Path -LiteralPath $ocRoot) {
+            Get-ChildItem -LiteralPath $ocRoot -Recurse -Depth 4 -Filter 'opencode.exe' -File -ErrorAction SilentlyContinue | ForEach-Object {
+                $lk = $_.FullName.ToLowerInvariant()
+                if (-not $seen.ContainsKey($lk)) { $seen[$lk] = $true; $found.Add($_.FullName) | Out-Null }
+            }
+        }
+
+        # T-34: npm global .bin\ (user scope) for MCP CLI wrappers. The general enumeration
+        # path skips \node_modules\ (too noisy; one npm tree can have 1000s of entries), but
+        # .bin\ is where npm puts actual executables after a global install.
+        $userBinRoot = Join-Path $userRoam 'npm\node_modules\.bin'
+        if (Test-Path -LiteralPath $userBinRoot) {
+            Get-ChildItem -LiteralPath $userBinRoot -File -ErrorAction SilentlyContinue | ForEach-Object {
+                $leaf = $_.Name.ToLowerInvariant()
+                if (($leaf -like '*.exe') -or ($leaf -like '*.cmd')) {
+                    $lk = $_.FullName.ToLowerInvariant()
+                    if (-not $seen.ContainsKey($lk)) { $seen[$lk] = $true; $found.Add($_.FullName) | Out-Null }
+                }
+            }
+        }
+    }
+
+    # Running AI/MCP processes (covers portable installs on D:\ etc.). Machine-wide:
+    # Win32_Process.ExecutablePath is an absolute real path, so the scan catches every
+    # user's live processes even when the enumeration is executed under SYSTEM.
     $procs = Get-CimInstance -ClassName Win32_Process -ErrorAction SilentlyContinue
     foreach ($proc in @($procs)) {
         if ([string]::IsNullOrWhiteSpace($proc.ExecutablePath)) { continue }
@@ -667,37 +838,16 @@ function Get-AiExeTargets {
         if ($leaf -like 'language_server*.exe') { Add-Target $proc.ExecutablePath }
     }
 
-    # P0-hardening targeted additions (fast, no deep reparse-point recursion):
-    $p0Literals = @(
-        (Join-Path $env:USERPROFILE '.local\bin\claude.exe'),
-        (Join-Path $env:APPDATA 'npm\node_modules\@opencode\cli\bin\opencode.exe'),
-        (Join-Path $env:USERPROFILE '.grok\bin\grok.exe'),
-        'C:\Program Files\Google\Chrome\Application\PlatformExperienceHelper\platform_experience_helper.exe'
-    )
-    foreach ($p0l in $p0Literals) {
-        if (Test-Path -LiteralPath $p0l) {
-            if (-not $seen.ContainsKey($p0l.ToLowerInvariant())) {
-                $seen[$p0l.ToLowerInvariant()] = $true
-                $found.Add($p0l) | Out-Null
-            }
-        }
+    # Machine-wide tail.
+    foreach ($hit in @(Invoke-DirCapture -Root 'C:\Program Files\WindowsApps' -Leaf 'claude.exe')) { Add-Target $hit }
+    foreach ($hit in @(Invoke-DirCapture -Root 'C:\Program Files\WindowsApps' -Leaf 'chrome-native-host.exe')) { Add-Target $hit }
+
+    $platformHelper = 'C:\Program Files\Google\Chrome\Application\PlatformExperienceHelper\platform_experience_helper.exe'
+    if (Test-Path -LiteralPath $platformHelper) {
+        $lk = $platformHelper.ToLowerInvariant()
+        if (-not $seen.ContainsKey($lk)) { $seen[$lk] = $true; $found.Add($platformHelper) | Out-Null }
     }
-    $localBin = Join-Path $env:USERPROFILE '.local\bin'
-    if (Test-Path -LiteralPath $localBin) {
-        Get-ChildItem -LiteralPath $localBin -Filter '*.exe' -File -ErrorAction SilentlyContinue | ForEach-Object {
-            $lk = $_.FullName.ToLowerInvariant()
-            if (-not $seen.ContainsKey($lk)) { $seen[$lk] = $true; $found.Add($_.FullName) | Out-Null }
-        }
-    }
-    $cloakRoot = Join-Path $env:USERPROFILE '.cloakbrowser'
-    if (Test-Path -LiteralPath $cloakRoot) {
-        Get-ChildItem -LiteralPath $cloakRoot -Directory -ErrorAction SilentlyContinue | ForEach-Object {
-            Get-ChildItem -LiteralPath $_.FullName -Filter '*.exe' -File -ErrorAction SilentlyContinue | ForEach-Object {
-                $lk = $_.FullName.ToLowerInvariant()
-                if (-not $seen.ContainsKey($lk)) { $seen[$lk] = $true; $found.Add($_.FullName) | Out-Null }
-            }
-        }
-    }
+
     foreach ($pkgGlob in @('C:\Program Files\WindowsApps\OpenAI.Codex_*', 'C:\Program Files\WindowsApps\OpenAI.ChatGPT*', 'C:\Program Files\WindowsApps\Claude_*', 'C:\Program Files\WindowsApps\AnthropicPBC.*')) {
         Get-Item -Path $pkgGlob -ErrorAction SilentlyContinue | ForEach-Object {
             Get-ChildItem -LiteralPath $_.FullName -Recurse -Depth 3 -Filter '*.exe' -File -ErrorAction SilentlyContinue | ForEach-Object {
@@ -706,7 +856,8 @@ function Get-AiExeTargets {
             }
         }
     }
-    # Lean network-runtime coverage for OpenAI.CodexPrimaryRuntime* (avoids 200+ local git/msys text tools)
+
+    # Lean network-runtime coverage for OpenAI.CodexPrimaryRuntime* (avoids 200+ local git/msys text tools).
     $codexNetLeaves = @('node.exe','python.exe','pythonw.exe','codex.exe','claude.exe','curl.exe','git.exe','git-remote-https.exe','git-remote-http.exe','git-http-fetch.exe','git-http-push.exe','uv.exe','uvx.exe')
     Get-Item -Path 'C:\Program Files\WindowsApps\OpenAI.CodexPrimaryRuntime*' -ErrorAction SilentlyContinue | ForEach-Object {
         Get-ChildItem -LiteralPath $_.FullName -Recurse -Depth 5 -Filter '*.exe' -File -ErrorAction SilentlyContinue | ForEach-Object {
@@ -716,30 +867,20 @@ function Get-AiExeTargets {
             }
         }
     }
-    # Targeted scan of @opencode CLI binaries (bypasses \node_modules\ filter, covers platform packages)
-    $ocRoot = Join-Path $env:APPDATA 'npm\node_modules\@opencode'
-    if (Test-Path -LiteralPath $ocRoot) {
-        Get-ChildItem -LiteralPath $ocRoot -Recurse -Depth 4 -Filter 'opencode.exe' -File -ErrorAction SilentlyContinue | ForEach-Object {
-            $lk = $_.FullName.ToLowerInvariant()
-            if (-not $seen.ContainsKey($lk)) { $seen[$lk] = $true; $found.Add($_.FullName) | Out-Null }
-        }
-    }
-    # T-34: explicit scan of npm global .bin\ for MCP CLI wrappers. The general
-    # enumeration path skips \node_modules\ (too noisy; one npm tree can have 1000s
-    # of entries), but .bin\ is where npm puts actual executables after a global
-    # install. MCP tools live there and otherwise fall through the enumeration.
-    foreach ($binRoot in @((Join-Path $env:APPDATA 'npm\node_modules\.bin'), (Join-Path ${env:ProgramFiles} 'nodejs\node_modules\.bin'))) {
-        if (-not [string]::IsNullOrWhiteSpace($binRoot) -and (Test-Path -LiteralPath $binRoot)) {
-            Get-ChildItem -LiteralPath $binRoot -File -ErrorAction SilentlyContinue | ForEach-Object {
-                $leaf = $_.Name.ToLowerInvariant()
-                if (($leaf -like '*.exe') -or ($leaf -like '*.cmd')) {
-                    $lk = $_.FullName.ToLowerInvariant()
-                    if (-not $seen.ContainsKey($lk)) { $seen[$lk] = $true; $found.Add($_.FullName) | Out-Null }
-                }
+
+    # ProgramFiles npm .bin\ (machine scope; per-profile .bin\ is handled inside the loop above).
+    $pfBinRoot = Join-Path ${env:ProgramFiles} 'nodejs\node_modules\.bin'
+    if (-not [string]::IsNullOrWhiteSpace($pfBinRoot) -and (Test-Path -LiteralPath $pfBinRoot)) {
+        Get-ChildItem -LiteralPath $pfBinRoot -File -ErrorAction SilentlyContinue | ForEach-Object {
+            $leaf = $_.Name.ToLowerInvariant()
+            if (($leaf -like '*.exe') -or ($leaf -like '*.cmd')) {
+                $lk = $_.FullName.ToLowerInvariant()
+                if (-not $seen.ContainsKey($lk)) { $seen[$lk] = $true; $found.Add($_.FullName) | Out-Null }
             }
         }
     }
-    # GoogleUpdater versioned updater.exe (ensures manual Chrome updates only exit via tunnel)
+
+    # GoogleUpdater versioned updater.exe (ensures manual Chrome updates only exit via tunnel).
     foreach ($guRoot in @('C:\Program Files (x86)\Google\GoogleUpdater', 'C:\Program Files\Google\GoogleUpdater')) {
         if (Test-Path -LiteralPath $guRoot) {
             Get-ChildItem -LiteralPath $guRoot -Directory -ErrorAction SilentlyContinue | ForEach-Object {
