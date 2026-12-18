@@ -93,6 +93,9 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File "C:\ProgramData\VPN-Guar
 ### 如何在这台 Windows 设备上做设备退役清理（出售、转让、从 1P 迁移到 3P、MSIX 升级导致缓存损坏后的干净重装）？
 先执行 `powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\scripts\clean-claude-state.ps1` 进入默认 dry-run 预览——脚本会列出将要被移动的路径；确认后再加上 `-Execute` 把这些路径隔离到 `%LOCALAPPDATA%\VPN-Guard\quarantine\claude-state\<timestamp>\`。脚本**从不**调用 `Remove-Item`——所有路径都通过 `Move-Item` 移入隔离区，任何时候都可以把文件 `Move-Item` 回原位做回滚。脚本枚举 10 处已知 Claude 路径（CLI 主目录 `.claude\`、两个配置文件、Desktop roaming、MSIX 用户数据及其中约 13 GB 的 Cowork Hyper-V VM `Claude-Data\`、经典 Squirrel 安装、3P 模式残留、CLI Node 数据），支持 `-IncludeCredentials` + `-ConfirmCredentials` 清理 Windows 凭据管理器、`-IncludeProjectClaudeDirs` + `-ProjectRoots` 清理项目级 `.claude\` 文件夹、以及 `-CleanTimeMcp` 对 `mcpServers` 中的 `"time"` 条目做外科式删除。使用前请先阅读 **[docs/CLIENT-STATE-CLEANUP.md](docs/CLIENT-STATE-CLEANUP.md)**——里面涵盖了 15 CFR §746.8 / OFAC 说明、13 GB Hyper-V VM 警告、MSIX 重装陷阱（HRESULT `0x80073CF6`）与完整的隔离模型。
 
+### 如何在点击 Claude 之前就确认隧道是活的、真实出口 IP 仍然是美国的——而不是等 watchdog 三分钟后再检查？
+执行 `powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\scripts\pre-launch-ip-guard.ps1`。脚本 dot-source `VPNGuard-Common.ps1`，以 `$script:TunnelIp` 作为 `curl --interface` 的绑定地址调用 `Get-CfTrace`（隧道掉线时请求无法回落到物理网卡），将 Cloudflare trace 分类为一个判决（`PASS_STATIC_EXIT` / `PASS_LOC_EXIT` / `WARN_FALLBACK_EXIT_IP` / `FAIL_FALLBACK_EXIT_IP_DRIFT` / `FAIL_BLOCKED_ORIGIN` / `FAIL_UNBOUND` / `FAIL_UNREACHABLE`），通过 / 警告退出 `0`、IP 漂移（隧道在线但出口不对）退出 `2`、隧道不在线退出 `3`。只读、无需 Admin、不调用任何 `Set-*`/`Add-*`——只在 `%ProgramData%\VPN-Guard\` 下写一份 JSON 报告和一行日志。`-Mode Warn` 仅记录不阻拦；`-Mode Report` 作静默探测。填补了隧道掉线与下一个 `vpn-watchdog.ps1` 周期（约 3 分钟）之间的竞争窗口——watchdog 仍是周期扫描，而本脚本是**第一字节之前**的闸门。
+
 ---
 
 ## 仓库结构
@@ -117,6 +120,7 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File "C:\ProgramData\VPN-Guar
 | [scripts/test-zero-leak-pktmon.ps1](scripts/test-zero-leak-pktmon.ps1) | 数据包级 `pktmon` 零泄漏证明 + 正向 Wi-Fi 对照（JSON 结果）。 |
 | [scripts/rollback.ps1](scripts/rollback.ps1) | 安全的紧急回滚（先于互斥锁释放 IFEO、关闭 AI 应用、仅清理 `VPN-Guard-*` 规则）。 |
 | [scripts/clean-claude-state.ps1](scripts/clean-claude-state.ps1) | 所有者侧设备退役清理：以 `Move-Item`（永不 `Remove-Item`）将本机 Claude Code / Desktop 本地状态移入隔离区——默认 dry-run、SHA-256 清单、可选清理凭据管理器 + `mcpServers.time` 外科式删除、对 `-QuarantineRoot` 启用 `ValidateScript`，详见 **[docs/CLIENT-STATE-CLEANUP.md](docs/CLIENT-STATE-CLEANUP.md)**。 |
+| [scripts/pre-launch-ip-guard.ps1](scripts/pre-launch-ip-guard.ps1) | 启动前独立 IP 探测 sidecar——dot-source `VPNGuard-Common.ps1`、经 `$script:TunnelIp` 调用 `Get-CfTrace`、把 `Kind` 映射为 `PASS_*` / `WARN_*` / `FAIL_*` 判决，退出码 `0` / `2` / `3`；`Mode=Block|Warn|Report`；JSON 架构 `vpn-guard/pre-launch-ip-guard/v1` + 一行日志写到 `%ProgramData%\VPN-Guard\`；只读、无需 Admin，填补隧道掉线与下一个 `vpn-watchdog.ps1` 周期之间的竞争窗口。 |
 | [scripts/firewall-policy.ps1](scripts/firewall-policy.ps1) | WFP 执行器，支持 `ProbeSyntax`、`LockTunnel`、`LockSetupPIA`、`AllowBackupPIA`、`Status`、`Remove`——由 `install.ps1` 第 7 阶段和计划任务守护进程调用。 |
 | [scripts/register-tasks.ps1](scripts/register-tasks.ps1) | 通过 XML 注册三个计划任务（`VPN-Guard-Watchdog-Boot`、`-Watchdog`、`-SleepKill`），主体 `S-1-5-18`（SYSTEM），完整触发器覆盖（Kernel-Power 42/506/507、Power-Troubleshooter 1、NetworkProfile 10000、Boot+Logon）。 |
 | [scripts/ai-guard.ps1](scripts/ai-guard.ps1) | `SleepKill` 动作——由 Kernel-Power 42/506 触发器调用，用于在系统休眠时关闭 AI 应用。 |
