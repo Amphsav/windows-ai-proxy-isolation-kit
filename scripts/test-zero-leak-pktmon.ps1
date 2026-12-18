@@ -23,6 +23,77 @@ function Test-IsAdmin {
     return $p.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
 }
 
+function Invoke-Ja4SelfCheck {
+    # Passive TLS JA4 fingerprint probe via public tls.peet.ws API (T-43).
+    # Helps detect AV TLS MITM (Kaspersky Web Anti-Virus, ESET SSL/TLS scanning,
+    # AdGuard, BitDefender TLS interception) which rewrites the TLS handshake,
+    # breaks Cloudflare JS challenges and causes captcha loops on claude.ai.
+    # NEVER FAILS the main verdict — INFO-level diagnostic only. Supersedes T-11.
+    # Returns a hashtable with keys: status, actual, expected_prefix, note.
+    $result = @{
+        status          = 'SKIPPED_UNKNOWN'
+        actual          = ''
+        expected_prefix = 't13d1517h2'
+        note            = ''
+    }
+    $resp = $null
+    try {
+        $resp = Invoke-WebRequest -Uri 'https://tls.peet.ws/api/all' -UseBasicParsing -TimeoutSec 10 -ErrorAction Stop
+    } catch {
+        $result.status = 'SKIPPED_NETWORK'
+        $result.note   = ('tls.peet.ws unreachable: ' + $_.Exception.Message)
+        return $result
+    }
+    if ($null -eq $resp -or $resp.StatusCode -ne 200 -or [string]::IsNullOrWhiteSpace([string]$resp.Content)) {
+        $result.status = 'SKIPPED_HTTP'
+        $result.note   = ('Non-200 or empty body from tls.peet.ws (status=' + [string]$resp.StatusCode + ').')
+        return $result
+    }
+    $data = $null
+    try {
+        $data = $resp.Content | ConvertFrom-Json -ErrorAction Stop
+    } catch {
+        $result.status = 'SKIPPED_PARSE'
+        $result.note   = ('JSON parse failed: ' + $_.Exception.Message)
+        return $result
+    }
+    $actual = ''
+    if ($null -ne $data) {
+        $tlsObj = $data.PSObject.Properties['tls']
+        if ($null -ne $tlsObj -and $null -ne $tlsObj.Value) {
+            $ja4Prop = $tlsObj.Value.PSObject.Properties['ja4']
+            if ($null -ne $ja4Prop -and $null -ne $ja4Prop.Value) {
+                $actual = [string]$ja4Prop.Value
+            }
+        }
+        if ([string]::IsNullOrWhiteSpace($actual)) {
+            $topJa4 = $data.PSObject.Properties['ja4']
+            if ($null -ne $topJa4 -and $null -ne $topJa4.Value) {
+                $actual = [string]$topJa4.Value
+            }
+        }
+    }
+    if ([string]::IsNullOrWhiteSpace($actual)) {
+        $result.status = 'SKIPPED_NO_JA4'
+        $result.note   = 'ja4 field missing in tls.peet.ws response.'
+        return $result
+    }
+    $result.actual = $actual
+    if ($actual -notmatch '^t1[23]d') {
+        $result.status = 'WARN_TLS_ANOMALY'
+        $result.note   = ('JA4 does not start with t12d/t13d (actual=' + $actual + ') — unusual TLS stack, possible downgrade MITM.')
+        return $result
+    }
+    if ($actual.StartsWith($result.expected_prefix)) {
+        $result.status = 'OK_CHROME_BASELINE'
+        $result.note   = 'JA4 matches Chrome 141+ baseline t13d1517h2 (no MITM at script TLS level).'
+    } else {
+        $result.status = 'INFO_NON_CHROME_BASELINE'
+        $result.note   = ('JA4=' + $actual + ' differs from expected Chrome prefix ' + $result.expected_prefix + '. Expected when Invoke-WebRequest uses Windows SChannel (not Chrome). Manual check: open https://tls.peet.ws/api/all in Chrome; if its JA4 also differs from t13d1517h2, AV TLS MITM is likely active (Kaspersky, ESET, AdGuard, BitDefender).')
+    }
+    return $result
+}
+
 if (-not (Test-IsAdmin)) {
     Write-Error 'test-zero-leak-pktmon.ps1 must be run as Administrator.'
     exit 2
@@ -71,6 +142,9 @@ $positiveControlPackets = 0
 $warnings         = New-Object System.Collections.Generic.List[string]
 $offExit          = -1
 $onExit           = -1
+$ja4Status        = 'SKIPPED_NOT_RUN'
+$ja4Actual        = ''
+$ja4ExpectedPrefix = 't13d1517h2'
 
 # --- Extended coverage enumeration (passive, no connect) -----------------------
 # MSIX Claude Desktop (any Claude_* package)
@@ -135,6 +209,19 @@ try {
 } catch {
     # Hyper-V feature not installed — not an error
     $hyperVSwitches = 0
+}
+
+# JA4 self-check (T-43) — passive, runs BEFORE tunnel toggle so the handshake
+# goes through the user's normal path; INFO-level only, never fails verdict.
+$ja4Result = Invoke-Ja4SelfCheck
+$ja4Status = [string]$ja4Result.status
+$ja4Actual = [string]$ja4Result.actual
+$ja4ExpectedPrefix = [string]$ja4Result.expected_prefix
+switch -Wildcard ($ja4Status) {
+    'WARN_*'          { $warnings.Add('JA4 self-check: ' + $ja4Result.note) }
+    'INFO_*'          { $warnings.Add('JA4 self-check: ' + $ja4Result.note) }
+    'SKIPPED_NO_JA4'  { $warnings.Add('JA4 self-check: ' + $ja4Result.note) }
+    'SKIPPED_PARSE'   { $warnings.Add('JA4 self-check: ' + $ja4Result.note) }
 }
 
 try {
@@ -248,6 +335,9 @@ try {
         mcp_probe                       = $mcpResult
         mcp_probe_target                = $mcpTarget
         hyperv_switches                 = $hyperVSwitches
+        ja4_self_check_status           = $ja4Status
+        ja4_actual                      = $ja4Actual
+        ja4_expected_prefix             = $ja4ExpectedPrefix
         blocked_nic_packets             = $blockedPackets
         positive_control_ok             = $posControlOk
         positive_control_nic_packets    = $positiveControlPackets
