@@ -199,6 +199,12 @@ function Get-SetupRuleVerdict {
     $v6ok = 0
     $pythonPath = $null
     foreach ($rule in $rules) {
+        # T-38: skip destination-CIDR rules (VPN-Guard-Anthropic-CIDR-*) - they
+        # intentionally have no -Program filter (second-layer defense for ALL programs
+        # on physical NICs). LockSetupPIA's verdict only validates the primary per-exe
+        # VPN-Guard-AIBlock rules; the CIDR rules are applied by Invoke-LockAwgRules
+        # (post-arm path), not by Invoke-LockSetupPia (pre-cutover staging).
+        if ([string]$rule.Name -like 'VPN-Guard-Anthropic-CIDR*') { continue }
         $app = $rule | Get-NetFirewallApplicationFilter
         $prog = [string]$app.Program
         $low = $prog.ToLowerInvariant()
