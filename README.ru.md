@@ -95,6 +95,9 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File "C:\ProgramData\VPN-Guar
 ### Почему AmneziaWG файрвол Windows не блокирует весь исходящий трафик и зачем IFEO на Firefox/Яндекс?
 Потому что глобальный запрет ломает саму Windows, а правила на `chrome.exe` не мешают случайно открыть Firefox или Яндекс Браузер на рабочем US IP. В `v2.3` локальные браузеры из `LocalOnlyBrowserPaths` при включённом прокси закрываются от запуска через IFEO `FilterFullPath` (с безопасным снятием при `VPN OFF` и `rollback.ps1`) и дублируются правилами WFP `LocalOnly`.
 
+### Что делать, если мобильный оператор (А1 / МТС в Беларуси, ряд региональных операторов в России) режет UDP-рукопожатия WireGuard вечером?
+Даже обфускация AmneziaWG v3.1, которую комплект уже поддерживает (T-41 / PR #4), не всегда пробивает самый тяжёлый DPI. В этом случае переключай транспорт на **VLESS + REALITY + XTLS-Vision поверх TCP/443** через sing-box 1.14+: он имитирует настоящее TLS-1.3 рукопожатие к популярному HTTPS-сайту и является актуальным «золотым стандартом» обхода DPI и в России, и в Беларуси. Сторож, App-Scoped Kill Switch и доказательство `0` утечек `pktmon` работают поверх sing-box так же, как поверх AmneziaWG — пошаговый клиентский рецепт (установка, шаблон `config.json`, регистрация службы, интеграция с `install.ps1 -TunnelClient SingBox`) смотри в **[docs/VLESS-REALITY-TRANSPORT-RECIPE.md](docs/VLESS-REALITY-TRANSPORT-RECIPE.md)**.
+
 ---
 
 ## Карта репозитория
@@ -108,6 +111,7 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File "C:\ProgramData\VPN-Guar
 | [docs/AI-AGENT-READONLY-AUDIT-PROMPT-RU.md](docs/AI-AGENT-READONLY-AUDIT-PROMPT-RU.md) | Детерминированный 7-блочный read-only PowerShell-промпт аудита для быстрых Flash-моделей. |
 | [docs/ARCHITECTURE-AND-POSTMORTEM-LESSONS-RU.md](docs/ARCHITECTURE-AND-POSTMORTEM-LESSONS-RU.md) | Постмортем 5 фатальных антипаттернов Windows Kill Switch и математика `Variant B`. |
 | [docs/CLAUDE-DESKTOP-ADMIN-CONFIG.md](docs/CLAUDE-DESKTOP-ADMIN-CONFIG.md) | Опциональная защита от supply-chain атак через managed-config реестр-политики Claude Desktop (desktop extensions, plugin marketplaces, локальные MCP-серверы). |
+| [docs/VLESS-REALITY-TRANSPORT-RECIPE.md](docs/VLESS-REALITY-TRANSPORT-RECIPE.md) | Опциональный рецепт DPI-устойчивого транспорта (sing-box 1.14+ с VLESS+REALITY+XTLS-Vision поверх TCP/443) для пользователей, у которых мобильный оператор режет рукопожатия WireGuard — сторож, Kill Switch и доказательство `0` утечек работают поверх sing-box так же, как поверх AmneziaWG. |
 | [scripts/install.ps1](scripts/install.ps1) | Инсталлятор «под ключ» (`-DryRun`, автоопределение AmneziaWG/WireGuard, SID ACL-блокировка `.conf`, чистая переустановка туннеля, ярлыки `.lnk` на Рабочий стол). |
 | [scripts/config.example.psd1](scripts/config.example.psd1) | Шаблон конфигурации без секретов (`AiBrowserPaths`, `LocalOnlyBrowserPaths`, `SingleBrowserMode`, `EnableLocalBrowserLaunchBlock`, `AvProduct`). |
 | [scripts/VPNGuard-Common.ps1](scripts/VPNGuard-Common.ps1) | Основная библиотека: математика IPv4 range/CIDR complement, 7 IPv6-префиксов, инкрементальное применение WFP через CIM, обнаружение MSIX/CLI/Comet, менеджер IFEO `FilterFullPath`. |

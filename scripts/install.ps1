@@ -32,7 +32,12 @@ param(
     [ValidatePattern('^[A-Za-z0-9_-]{2,24}$')]
     [string]$TunnelName = 'wg-ai',
 
-    [ValidateSet('Auto', 'AmneziaWG', 'WireGuard')]
+    # T-07: 'SingBox' added for DPI-resistant VLESS+REALITY/TCP transport via sing-box 1.14+.
+    # When SingBox is selected the script expects the user to have pre-registered the Windows
+    # service with `sing-box service install` (see docs/VLESS-REALITY-TRANSPORT-RECIPE.md);
+    # the .conf argument then becomes a stub supplying TunnelIp / [Peer] for WFP binding only,
+    # since sing-box manages the TUN adapter via its own config.json.
+    [ValidateSet('Auto', 'AmneziaWG', 'WireGuard', 'SingBox')]
     [string]$TunnelClient = 'Auto',
 
     # T-39: block path characters that corrupt downstream Copy-Item/icacls quoting and
@@ -142,9 +147,14 @@ if (-not $hasKeepalive) {
     Write-Warning ('T-30: PersistentKeepalive=' + $keepaliveSec + ' is outside the recommended 15-60s range. Watchdog may still restart a healthy tunnel. Recommended: PersistentKeepalive = 25.')
 }
 
-# 2. Detect VPN client binary (AmneziaWG vs WireGuard)
+# 2. Detect VPN client binary (AmneziaWG vs WireGuard vs sing-box) — T-07
 $awgGui = Join-Path $env:ProgramFiles 'AmneziaWG\amneziawg.exe'
 $wgGui  = Join-Path $env:ProgramFiles 'WireGuard\wireguard.exe'
+$sbExe  = Join-Path $env:ProgramFiles 'sing-box\sing-box.exe'
+if (-not (Test-Path -LiteralPath $sbExe)) {
+    $sbCmd = Get-Command 'sing-box' -ErrorAction SilentlyContinue
+    if ($null -ne $sbCmd) { $sbExe = $sbCmd.Source }
+}
 
 $resolvedClient = $TunnelClient
 if ($resolvedClient -eq 'Auto') {
@@ -154,8 +164,10 @@ if ($resolvedClient -eq 'Auto') {
         $resolvedClient = 'AmneziaWG'
     } elseif (Test-Path -LiteralPath $wgGui) {
         $resolvedClient = 'WireGuard'
+    } elseif ((Test-Path -LiteralPath $sbExe) -or (Get-Service -Name 'sing-box' -ErrorAction SilentlyContinue)) {
+        $resolvedClient = 'SingBox'
     } else {
-        Write-Error 'Neither AmneziaWG (C:\Program Files\AmneziaWG\amneziawg.exe) nor WireGuard (C:\Program Files\WireGuard\wireguard.exe) is installed. Install AmneziaWG or WireGuard first, then re-run install.ps1.'
+        Write-Error 'No VPN client installed. Install AmneziaWG (C:\Program Files\AmneziaWG\amneziawg.exe), WireGuard (C:\Program Files\WireGuard\wireguard.exe), or sing-box (see docs/VLESS-REALITY-TRANSPORT-RECIPE.md), then re-run install.ps1.'
         exit 2
     }
 }
@@ -167,13 +179,25 @@ if ($resolvedClient -eq 'WireGuard' -and (-not (Test-Path -LiteralPath $wgGui)))
     Write-Error 'WireGuard requested but C:\Program Files\WireGuard\wireguard.exe was not found.'
     exit 2
 }
+if ($resolvedClient -eq 'SingBox' -and (-not (Test-Path -LiteralPath $sbExe))) {
+    Write-Error 'SingBox requested but sing-box.exe was not found in Program Files or PATH. Install with `winget install SagerNet.sing-box` or follow docs/VLESS-REALITY-TRANSPORT-RECIPE.md.'
+    exit 2
+}
 if ($hasAwgObfuscation -and ($resolvedClient -eq 'WireGuard')) {
     Write-Error 'Config contains AmneziaWG obfuscation keys (Jc/S1/S2/H1..H4) which standard WireGuard cannot parse. Install AmneziaWG 3.x and use -TunnelClient AmneziaWG.'
     exit 2
 }
 
-$tunnelGui = if ($resolvedClient -eq 'WireGuard') { $wgGui } else { $awgGui }
-$tunnelSvc = if ($resolvedClient -eq 'WireGuard') { 'WireGuardTunnel$' + $TunnelName } else { 'AmneziaWGTunnel$' + $TunnelName }
+if ($resolvedClient -eq 'SingBox') {
+    $tunnelGui = $sbExe
+    $tunnelSvc = 'sing-box'
+} elseif ($resolvedClient -eq 'WireGuard') {
+    $tunnelGui = $wgGui
+    $tunnelSvc = 'WireGuardTunnel$' + $TunnelName
+} else {
+    $tunnelGui = $awgGui
+    $tunnelSvc = 'AmneziaWGTunnel$' + $TunnelName
+}
 
 Write-Output ('CLIENT_RESOLVED: ' + $resolvedClient + ' | Service=' + $tunnelSvc + ' | TargetDir=' + $GuardDir)
 
@@ -280,20 +304,44 @@ Write-Output ('CONFIG_WRITTEN: ' + (Join-Path $GuardDir 'config.psd1'))
 Invoke-EnsureOutboundAllow | Out-Null
 
 # 5. Install and start tunnel service (re-install cleanly if service already exists so updated .conf takes effect!)
-$existingSvc = Get-Service -Name $tunnelSvc -ErrorAction SilentlyContinue
-if ($null -ne $existingSvc) {
-    Write-Output ('TUNNEL_SERVICE_EXISTS: ' + $tunnelSvc + ' (reinstalling cleanly to apply current .conf)')
-    try { Stop-Service -Name $tunnelSvc -Force -ErrorAction SilentlyContinue } catch { }
-    $u = Start-Process -FilePath $tunnelGui -ArgumentList ('/uninstalltunnelservice ' + $TunnelName) -Wait -PassThru -WindowStyle Hidden
+# T-07: SingBox branch skips WG/AWG --installtunnelservice because sing-box.exe does not implement
+# that CLI contract. The user registers the service via `sing-box service install` per
+# docs/VLESS-REALITY-TRANSPORT-RECIPE.md; here we only verify that the service exists and start it
+# if it is Stopped. The same sc.exe recovery actions are applied so watchdog can rely on them.
+if ($resolvedClient -eq 'SingBox') {
+    $sbSvc = Get-Service -Name $tunnelSvc -ErrorAction SilentlyContinue
+    if ($null -eq $sbSvc) {
+        Write-Error ('SingBox transport selected but Windows service "' + $tunnelSvc + '" is not installed. Run `sing-box service install` in an elevated prompt, then re-run install.ps1. See docs/VLESS-REALITY-TRANSPORT-RECIPE.md.')
+        exit 2
+    }
+    if ($sbSvc.Status -ne 'Running') {
+        Write-Output ('STARTING_TUNNEL_SERVICE: ' + $tunnelSvc)
+        try {
+            Start-Service -Name $tunnelSvc -ErrorAction Stop
+            Start-Sleep -Seconds 2
+        } catch {
+            Write-Error ('Failed to start sing-box service: ' + $_.Exception.Message + ' - check Windows Event Log for sing-box errors and verify its config.json syntax.')
+            exit 1
+        }
+    } else {
+        Write-Output ('TUNNEL_SERVICE_RUNNING: ' + $tunnelSvc)
+    }
+} else {
+    $existingSvc = Get-Service -Name $tunnelSvc -ErrorAction SilentlyContinue
+    if ($null -ne $existingSvc) {
+        Write-Output ('TUNNEL_SERVICE_EXISTS: ' + $tunnelSvc + ' (reinstalling cleanly to apply current .conf)')
+        try { Stop-Service -Name $tunnelSvc -Force -ErrorAction SilentlyContinue } catch { }
+        $u = Start-Process -FilePath $tunnelGui -ArgumentList ('/uninstalltunnelservice ' + $TunnelName) -Wait -PassThru -WindowStyle Hidden
+        Start-Sleep -Seconds 2
+    }
+    Write-Output ('INSTALLING_TUNNEL_SERVICE: ' + $tunnelSvc)
+    $p = Start-Process -FilePath $tunnelGui -ArgumentList ('/installtunnelservice "' + $dstConf + '"') -Wait -PassThru -WindowStyle Hidden
+    if ($p.ExitCode -ne 0) {
+        Write-Error ('Tunnel service installation failed with exit code ' + $p.ExitCode)
+        exit 1
+    }
     Start-Sleep -Seconds 2
 }
-Write-Output ('INSTALLING_TUNNEL_SERVICE: ' + $tunnelSvc)
-$p = Start-Process -FilePath $tunnelGui -ArgumentList ('/installtunnelservice "' + $dstConf + '"') -Wait -PassThru -WindowStyle Hidden
-if ($p.ExitCode -ne 0) {
-    Write-Error ('Tunnel service installation failed with exit code ' + $p.ExitCode)
-    exit 1
-}
-Start-Sleep -Seconds 2
 
 # Configure service recovery (auto-restart on crash)
 & sc.exe config $tunnelSvc start= auto | Out-Null
