@@ -302,23 +302,33 @@ if (-not $verified) {
 Write-Output ('EXIT_VERIFIED: ' + (Format-TracePublic $lastTrace))
 
 # 7. Arm phase4.ready, run ProbeSyntax, apply LockTunnel, enable tasks
+# T-40: phase4.ready is needed by LockTunnel's Test-GuardArmed check, but if any step
+# after it fails we must roll back the marker so the kit does NOT report "armed" with
+# partial state (service running, no block rules). The try/catch below deletes the
+# marker on any downstream failure.
 $readyPath = Join-Path $GuardDir 'phase4.ready'
 [System.IO.File]::WriteAllText($readyPath, ("armed " + (Get-Date -Format 'o') + " " + (Format-TracePublic $lastTrace) + "`r`n"), (New-Object System.Text.UTF8Encoding $false))
 Remove-ManualOffFlag
 Clear-DnsClientCache -ErrorAction SilentlyContinue
 
-Write-Output 'RUNNING: firewall-policy.ps1 -Action ProbeSyntax'
-& powershell.exe -NoProfile -ExecutionPolicy Bypass -File (Join-Path $GuardDir 'firewall-policy.ps1') -Action ProbeSyntax
-if ($LASTEXITCODE -ne 0) { throw 'ProbeSyntax failed' }
+try {
+    Write-Output 'RUNNING: firewall-policy.ps1 -Action ProbeSyntax'
+    & powershell.exe -NoProfile -ExecutionPolicy Bypass -File (Join-Path $GuardDir 'firewall-policy.ps1') -Action ProbeSyntax
+    if ($LASTEXITCODE -ne 0) { throw 'ProbeSyntax failed' }
 
-Write-Output 'RUNNING: firewall-policy.ps1 -Action LockTunnel'
-& powershell.exe -NoProfile -ExecutionPolicy Bypass -File (Join-Path $GuardDir 'firewall-policy.ps1') -Action LockTunnel
-if ($LASTEXITCODE -ne 0) { throw 'LockTunnel failed' }
+    Write-Output 'RUNNING: firewall-policy.ps1 -Action LockTunnel'
+    & powershell.exe -NoProfile -ExecutionPolicy Bypass -File (Join-Path $GuardDir 'firewall-policy.ps1') -Action LockTunnel
+    if ($LASTEXITCODE -ne 0) { throw 'LockTunnel failed' }
 
-if (-not $SkipTasks) {
-    Write-Output 'RUNNING: register-tasks.ps1 -Enable'
-    & powershell.exe -NoProfile -ExecutionPolicy Bypass -File (Join-Path $GuardDir 'register-tasks.ps1') -Enable
-    if ($LASTEXITCODE -ne 0) { throw 'register-tasks.ps1 -Enable failed' }
+    if (-not $SkipTasks) {
+        Write-Output 'RUNNING: register-tasks.ps1 -Enable'
+        & powershell.exe -NoProfile -ExecutionPolicy Bypass -File (Join-Path $GuardDir 'register-tasks.ps1') -Enable
+        if ($LASTEXITCODE -ne 0) { throw 'register-tasks.ps1 -Enable failed' }
+    }
+} catch {
+    Write-Warning ('T-40 rollback: a post-arm install step failed; removing phase4.ready so Test-GuardArmed stays false. Error: ' + $_.Exception.Message)
+    try { Remove-Item -LiteralPath $readyPath -Force -ErrorAction SilentlyContinue } catch { }
+    throw
 }
 
 # 8. Create safe Desktop shortcuts pointing to Admin-protected C:\ProgramData\VPN-Guard\*.cmd
