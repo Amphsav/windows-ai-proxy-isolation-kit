@@ -90,6 +90,9 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File "C:\ProgramData\VPN-Guar
 ### 当手机运营商（白俄罗斯 A1 / МТС、俄罗斯部分地方运营商）在晚高峰阻断或限速 WireGuard UDP 握手时怎么办？
 即便本工具包已支持的 AmneziaWG v3.1 混淆（T-41 / PR #4）也无法总是穿透最严厉的 DPI。此时请将传输切换到 **基于 TCP/443 的 VLESS + REALITY + XTLS-Vision**（通过 sing-box 1.14+）：它伪装为对主流 HTTPS 网站的真实 TLS-1.3 握手，是 2026 年俄罗斯与白俄罗斯 DPI 对抗的事实标准。看门狗、应用级 Kill Switch 与 `pktmon` 零泄漏证明在 sing-box 之上运行方式与在 AmneziaWG 之上完全一致——客户端分步配方（安装、`config.json` 模板、服务注册、与 `install.ps1 -TunnelClient SingBox` 集成）见 **[docs/VLESS-REALITY-TRANSPORT-RECIPE.md](docs/VLESS-REALITY-TRANSPORT-RECIPE.md)**。
 
+### 如何在这台 Windows 设备上做设备退役清理（出售、转让、从 1P 迁移到 3P、MSIX 升级导致缓存损坏后的干净重装）？
+先执行 `powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\scripts\clean-claude-state.ps1` 进入默认 dry-run 预览——脚本会列出将要被移动的路径；确认后再加上 `-Execute` 把这些路径隔离到 `%LOCALAPPDATA%\VPN-Guard\quarantine\claude-state\<timestamp>\`。脚本**从不**调用 `Remove-Item`——所有路径都通过 `Move-Item` 移入隔离区，任何时候都可以把文件 `Move-Item` 回原位做回滚。脚本枚举 10 处已知 Claude 路径（CLI 主目录 `.claude\`、两个配置文件、Desktop roaming、MSIX 用户数据及其中约 13 GB 的 Cowork Hyper-V VM `Claude-Data\`、经典 Squirrel 安装、3P 模式残留、CLI Node 数据），支持 `-IncludeCredentials` + `-ConfirmCredentials` 清理 Windows 凭据管理器、`-IncludeProjectClaudeDirs` + `-ProjectRoots` 清理项目级 `.claude\` 文件夹、以及 `-CleanTimeMcp` 对 `mcpServers` 中的 `"time"` 条目做外科式删除。使用前请先阅读 **[docs/CLIENT-STATE-CLEANUP.md](docs/CLIENT-STATE-CLEANUP.md)**——里面涵盖了 15 CFR §746.8 / OFAC 说明、13 GB Hyper-V VM 警告、MSIX 重装陷阱（HRESULT `0x80073CF6`）与完整的隔离模型。
+
 ---
 
 ## 仓库结构
@@ -104,6 +107,7 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File "C:\ProgramData\VPN-Guar
 | [docs/ARCHITECTURE-AND-POSTMORTEM-LESSONS-RU.md](docs/ARCHITECTURE-AND-POSTMORTEM-LESSONS-RU.md) | 5 个致命 Windows Kill Switch 反模式复盘与 `Variant B` 数学分析。 |
 | [docs/CLAUDE-DESKTOP-ADMIN-CONFIG.md](docs/CLAUDE-DESKTOP-ADMIN-CONFIG.md) | 通过 Claude Desktop managed-config 注册表策略可选加固供应链（desktop extensions、plugin marketplaces、本地 MCP 服务器）。 |
 | [docs/VLESS-REALITY-TRANSPORT-RECIPE.md](docs/VLESS-REALITY-TRANSPORT-RECIPE.md) | 可选的 DPI 抗阻断传输配方（sing-box 1.14+ 搭配 VLESS+REALITY+XTLS-Vision 承载于 TCP/443），适用于手机运营商阻断 WireGuard 握手的用户——工具包的看门狗、Kill Switch 与零泄漏证明在 sing-box 之上与在 AmneziaWG 之上完全相同地工作。 |
+| [docs/CLIENT-STATE-CLEANUP.md](docs/CLIENT-STATE-CLEANUP.md) | `clean-claude-state.ps1` 的设备退役配方——定位（设备退役清理，而非账户切换）、15 CFR §746.8 / OFAC 说明、`Claude-Data\` 中 13 GB Hyper-V VM 警告、MSIX 重装陷阱（HRESULT `0x80073CF6`）、`Move-Item` 隔离模型、6 个使用示例、故障排查表。 |
 | [scripts/install.ps1](scripts/install.ps1) | 一键安装器（`-DryRun`、AmneziaWG/WireGuard 自动识别、`.conf` SID ACL 锁定、隧道干净重装、桌面 `.lnk` 快捷方式）。 |
 | [scripts/config.example.psd1](scripts/config.example.psd1) | 零机密配置模板（`AiBrowserPaths`、`LocalOnlyBrowserPaths`、`SingleBrowserMode`、`EnableLocalBrowserLaunchBlock`、`AvProduct`）。 |
 | [scripts/VPNGuard-Common.ps1](scripts/VPNGuard-Common.ps1) | 核心库：IPv4 范围/CIDR 补码数学、7 个 IPv6 前缀、通过 CIM 的 WFP 增量下发、MSIX/CLI/Comet 发现、IFEO `FilterFullPath` 管理器。 |
@@ -112,6 +116,7 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File "C:\ProgramData\VPN-Guar
 | [scripts/vpn-watchdog.ps1](scripts/vpn-watchdog.ps1) | 智能 S0/启动守护进程，含防抖动 Circuit-Breaker 和 `SleepKill`（`PT0S`）。 |
 | [scripts/test-zero-leak-pktmon.ps1](scripts/test-zero-leak-pktmon.ps1) | 数据包级 `pktmon` 零泄漏证明 + 正向 Wi-Fi 对照（JSON 结果）。 |
 | [scripts/rollback.ps1](scripts/rollback.ps1) | 安全的紧急回滚（先于互斥锁释放 IFEO、关闭 AI 应用、仅清理 `VPN-Guard-*` 规则）。 |
+| [scripts/clean-claude-state.ps1](scripts/clean-claude-state.ps1) | 所有者侧设备退役清理：以 `Move-Item`（永不 `Remove-Item`）将本机 Claude Code / Desktop 本地状态移入隔离区——默认 dry-run、SHA-256 清单、可选清理凭据管理器 + `mcpServers.time` 外科式删除、对 `-QuarantineRoot` 启用 `ValidateScript`，详见 **[docs/CLIENT-STATE-CLEANUP.md](docs/CLIENT-STATE-CLEANUP.md)**。 |
 | [scripts/firewall-policy.ps1](scripts/firewall-policy.ps1) | WFP 执行器，支持 `ProbeSyntax`、`LockTunnel`、`LockSetupPIA`、`AllowBackupPIA`、`Status`、`Remove`——由 `install.ps1` 第 7 阶段和计划任务守护进程调用。 |
 | [scripts/register-tasks.ps1](scripts/register-tasks.ps1) | 通过 XML 注册三个计划任务（`VPN-Guard-Watchdog-Boot`、`-Watchdog`、`-SleepKill`），主体 `S-1-5-18`（SYSTEM），完整触发器覆盖（Kernel-Power 42/506/507、Power-Troubleshooter 1、NetworkProfile 10000、Boot+Logon）。 |
 | [scripts/ai-guard.ps1](scripts/ai-guard.ps1) | `SleepKill` 动作——由 Kernel-Power 42/506 触发器调用，用于在系统休眠时关闭 AI 应用。 |
