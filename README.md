@@ -104,6 +104,9 @@ Because app-scoped rules match specific executable paths. In `v2.3`, configure `
 ### How does this kit defend against supply-chain attacks on AI developer tools themselves (Cursor marketplace `Anthropic.claude-code` 2.1.312 / 2.1.313 on 2026-10-29, Vite `_sw_rpc` CVE-2026-140097)?
 It does not — the kernel-level WFP rules only block tunnel egress, not malicious code that runs *inside* a trusted Claude Desktop process after a compromised extension or marketplace delivers it. For the complementary supply-chain layer (Anthropic's managed-config registry policies that gate desktop extensions, plugin marketplaces, and local MCP servers), see **[docs/CLAUDE-DESKTOP-ADMIN-CONFIG.md](docs/CLAUDE-DESKTOP-ADMIN-CONFIG.md)**.
 
+### How do I verify my installed `claude.exe` is a genuine Anthropic build (post-Cursor-Marketplace incident)?
+Run `powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts\verify-installer-integrity.ps1`. It enumerates every `claude.exe` on disk (MSIX package, classic per-user Squirrel install, Program Files), calls `Get-AuthenticodeSignature`, and writes a JSON verdict to `%ProgramData%\VPN-Guard\integrity-report.json`. A binary is `OK_SIGNED_BY_ANTHROPIC` when its signature is `Valid` and the signer subject contains `Anthropic`; `FAIL_INVALID` on `HashMismatch`/`NotTrusted` (tampered or untrusted chain); `WARN_SIGNED_OTHER` on a valid signature with a non-Anthropic signer. Read-only, does not require Admin. Add `-StrictMode` to fail on warnings. Diagnostic only — complements the kit's egress controls, does not replace them.
+
 ---
 
 ## Repository Map
@@ -124,6 +127,7 @@ It does not — the kernel-level WFP rules only block tunnel egress, not malicio
 | [scripts/vpn-toggle.ps1](scripts/vpn-toggle.ps1) | Safe `On` / `Off` / `BackupPIA` handler with stale-handshake auto-restart, IFEO lifecycle, and Wi-Fi preservation on failure. |
 | [scripts/vpn-watchdog.ps1](scripts/vpn-watchdog.ps1) | Smart S0/boot watchdog with anti-flapping Circuit-Breaker and `SleepKill` (`PT0S`). |
 | [scripts/test-zero-leak-pktmon.ps1](scripts/test-zero-leak-pktmon.ps1) | Packet-level `pktmon` zero-leak proof + positive Wi-Fi control (JSON verdict). |
+| [scripts/verify-installer-integrity.ps1](scripts/verify-installer-integrity.ps1) | Post-install Authenticode validation of every discovered `claude.exe` (MSIX + classic + Program Files) against the `Anthropic, PBC` signer — supply-chain diagnostic, JSON verdict, read-only, non-Admin. |
 | [scripts/rollback.ps1](scripts/rollback.ps1) | Safe emergency rollback (releases IFEO pre-mutex, closes AI apps, removes only `VPN-Guard-*` rules). |
 | [scripts/firewall-policy.ps1](scripts/firewall-policy.ps1) | WFP executor for `ProbeSyntax`, `LockTunnel`, `LockSetupPIA`, `AllowBackupPIA`, `Status`, `Remove` — called by `install.ps1` phase 7 and by the scheduled watchdog. |
 | [scripts/register-tasks.ps1](scripts/register-tasks.ps1) | Registers the three Scheduled Tasks via XML (`VPN-Guard-Watchdog-Boot`, `-Watchdog`, `-SleepKill`), principal `S-1-5-18` (SYSTEM), full trigger coverage (Kernel-Power 42/506/507, Power-Troubleshooter 1, NetworkProfile 10000, Boot+Logon). |
