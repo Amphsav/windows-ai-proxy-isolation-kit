@@ -707,6 +707,21 @@ function Get-AiExeTargets {
             if (-not $seen.ContainsKey($lk)) { $seen[$lk] = $true; $found.Add($_.FullName) | Out-Null }
         }
     }
+    # T-34: explicit scan of npm global .bin\ for MCP CLI wrappers. The general
+    # enumeration path skips \node_modules\ (too noisy; one npm tree can have 1000s
+    # of entries), but .bin\ is where npm puts actual executables after a global
+    # install. MCP tools live there and otherwise fall through the enumeration.
+    foreach ($binRoot in @((Join-Path $env:APPDATA 'npm\node_modules\.bin'), (Join-Path ${env:ProgramFiles} 'nodejs\node_modules\.bin'))) {
+        if (-not [string]::IsNullOrWhiteSpace($binRoot) -and (Test-Path -LiteralPath $binRoot)) {
+            Get-ChildItem -LiteralPath $binRoot -File -ErrorAction SilentlyContinue | ForEach-Object {
+                $leaf = $_.Name.ToLowerInvariant()
+                if (($leaf -like '*.exe') -or ($leaf -like '*.cmd')) {
+                    $lk = $_.FullName.ToLowerInvariant()
+                    if (-not $seen.ContainsKey($lk)) { $seen[$lk] = $true; $found.Add($_.FullName) | Out-Null }
+                }
+            }
+        }
+    }
     # GoogleUpdater versioned updater.exe (ensures manual Chrome updates only exit via tunnel)
     foreach ($guRoot in @('C:\Program Files (x86)\Google\GoogleUpdater', 'C:\Program Files\Google\GoogleUpdater')) {
         if (Test-Path -LiteralPath $guRoot) {
