@@ -106,6 +106,11 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File "C:\ProgramData\VPN-Guar
 
 ---
 
+### Можно ли одним кликом запустить и pre-launch guard, И сам Claude?
+Да — v2.3 поставляет два wrapper `.cmd` файла в `scripts\buttons\` (копируются в `%ProgramData%\VPN-Guard\` через `install.ps1`) и два Desktop `.lnk` ярлыка: **Claude Code (Guarded)** и **Claude Desktop (Guarded)**. Один двойной клик запускает `pre-launch-ip-guard.ps1 -Mode Block -Quiet`; при exit `0` — запускается Claude, при exit `2`/`3` — банер с путями к log и JSON плюс `pause`, чтобы ты увидел причину. Scheduled Task `VPN-Guard-PreLaunchIpGuard` обновляет JSON baseline при логине и на каждом событии NetworkProfile (ID 10000). Полное описание (триггеры, troubleshooting, как отключить) — в [docs/PRE-LAUNCH-GUARD-WIRING.md](docs/PRE-LAUNCH-GUARD-WIRING.md).
+
+---
+
 ## Карта репозитория
 
 | Файл | Описание |
@@ -129,6 +134,9 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File "C:\ProgramData\VPN-Guar
 | [scripts/rollback.ps1](scripts/rollback.ps1) | Безопасный аварийный откат (освобождает IFEO до mutex, закрывает ИИ-приложения, удаляет только правила `VPN-Guard-*`). |
 | [scripts/clean-claude-state.ps1](scripts/clean-claude-state.ps1) | Device deprovisioning владельцем: карантинит (`Move-Item`, никогда `Remove-Item`) локальное состояние Claude Code / Desktop на этой машине — dry-run по умолчанию, SHA-256 manifest, opt-in чистка Credential Manager + хирургия `mcpServers.time`, `ValidateScript` на `-QuarantineRoot`, см. **[docs/CLIENT-STATE-CLEANUP.md](docs/CLIENT-STATE-CLEANUP.md)**. |
 | [scripts/pre-launch-ip-guard.ps1](scripts/pre-launch-ip-guard.ps1) | Pre-launch sidecar для проверки реального exit IP перед стартом Claude — dot-source `VPNGuard-Common.ps1`, вызов `Get-CfTrace` через `$script:TunnelIp`, маппинг `Kind` в `PASS_*` / `WARN_*` / `FAIL_*` вердикт, exit `0` / `2` / `3`; `Mode=Block|Warn|Report`; JSON схема `vpn-guard/pre-launch-ip-guard/v1` + log-строка в `%ProgramData%\VPN-Guard\`; read-only, без Admin, закрывает гонку между падением туннеля и следующим циклом `vpn-watchdog.ps1`. |
+| [scripts/buttons/claude-cli-guarded.cmd](scripts/buttons/claude-cli-guarded.cmd) | Wrapper для Claude Code CLI — запускает `pre-launch-ip-guard.ps1 -Mode Block -Quiet` и при exit `0` стартует `claude` в новом `cmd.exe` окне; для нестандартной установки — env `CLAUDE_CLI_EXE`. Копируется `install.ps1` в `%ProgramData%\VPN-Guard\`, Desktop `.lnk` — "Claude Code (Guarded)". |
+| [scripts/buttons/claude-desktop-guarded.cmd](scripts/buttons/claude-desktop-guarded.cmd) | Wrapper для Claude Desktop (MSIX) — запускает `pre-launch-ip-guard.ps1 -Mode Block -Quiet` и при exit `0` дёргает зарегистрированный `claude:` URI handler; fallback — `shell:AppsFolder\Claude_pzs8sxrjxfjjc!App`. Копируется `install.ps1` в `%ProgramData%\VPN-Guard\`, Desktop `.lnk` — "Claude Desktop (Guarded)". |
+| [docs/PRE-LAUNCH-GUARD-WIRING.md](docs/PRE-LAUNCH-GUARD-WIRING.md) | Инструкция по wiring pre-launch IP guard — два Desktop shortcut, Scheduled Task `VPN-Guard-PreLaunchIpGuard` (Logon + NetworkProfile 10000), refresh baseline через `vpn-watchdog.ps1`, troubleshooting matrix, как отключить, известные ограничения. |
 | [scripts/firewall-policy.ps1](scripts/firewall-policy.ps1) | Исполнитель WFP для `ProbeSyntax`, `LockTunnel`, `LockSetupPIA`, `AllowBackupPIA`, `Status`, `Remove` — вызывается `install.ps1` фаза 7 и запланированным сторожем. |
 | [scripts/register-tasks.ps1](scripts/register-tasks.ps1) | Регистрирует три задачи Планировщика через XML (`VPN-Guard-Watchdog-Boot`, `-Watchdog`, `-SleepKill`), principal `S-1-5-18` (SYSTEM), полное покрытие триггеров (Kernel-Power 42/506/507, Power-Troubleshooter 1, NetworkProfile 10000, Boot+Logon). |
 | [scripts/ai-guard.ps1](scripts/ai-guard.ps1) | Действие `SleepKill` — вызывается триггером Kernel-Power 42/506 для закрытия ИИ-приложений при переходе в сон. |

@@ -95,6 +95,16 @@ function Invoke-WatchdogBody {
                 $path = Join-Path $script:GuardDir $name
                 if (Test-Path -LiteralPath $path) { Remove-Item -LiteralPath $path -Force -ErrorAction SilentlyContinue }
             }
+            # T-12-II: refresh pre-launch IP guard baseline (JSON+log) in Report mode
+            # (always exit 0, never blocks). Fire-and-forget: errors are swallowed so a
+            # one-off Cloudflare hiccup cannot break the watchdog cycle. The two Claude
+            # wrappers read this baseline at click time to show accurate state.
+            try {
+                $sidecar = Join-Path $script:GuardDir 'pre-launch-ip-guard.ps1'
+                if (Test-Path -LiteralPath $sidecar) {
+                    & 'C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe' -NoProfile -ExecutionPolicy Bypass -File $sidecar -Mode Report -Quiet 2>&1 | Out-Null
+                }
+            } catch { }
             Write-GuardLog 'vpn-watchdog.log' ('ok handshake_age_s=' + $age)
             return 0
         }

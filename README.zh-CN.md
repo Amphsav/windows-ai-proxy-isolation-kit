@@ -98,6 +98,11 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File "C:\ProgramData\VPN-Guar
 
 ---
 
+### 有没有一键同时运行预启动守护并启动 Claude 的方式？
+有——v2.3 在 `scripts\buttons\` 内附带两个 wrapper `.cmd` 文件（经 `install.ps1` 复制到 `%ProgramData%\VPN-Guard\`），以及两个桌面 `.lnk` 快捷方式：**Claude Code (Guarded)** 和 **Claude Desktop (Guarded)**。双击一次先运行 `pre-launch-ip-guard.ps1 -Mode Block -Quiet`；退出码 `0` 时启动 Claude，退出码 `2`/`3` 时打印一个带 log 和 JSON 路径的横幅并 `pause`，让你看清原因。计划任务 `VPN-Guard-PreLaunchIpGuard` 在登录以及每次 NetworkProfile 事件（ID 10000）时刷新 JSON 基线。完整接线说明（触发器、排错、如何禁用）见 [docs/PRE-LAUNCH-GUARD-WIRING.md](docs/PRE-LAUNCH-GUARD-WIRING.md)。
+
+---
+
 ## 仓库结构
 
 | 文件 | 说明 |
@@ -121,6 +126,9 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File "C:\ProgramData\VPN-Guar
 | [scripts/rollback.ps1](scripts/rollback.ps1) | 安全的紧急回滚（先于互斥锁释放 IFEO、关闭 AI 应用、仅清理 `VPN-Guard-*` 规则）。 |
 | [scripts/clean-claude-state.ps1](scripts/clean-claude-state.ps1) | 所有者侧设备退役清理：以 `Move-Item`（永不 `Remove-Item`）将本机 Claude Code / Desktop 本地状态移入隔离区——默认 dry-run、SHA-256 清单、可选清理凭据管理器 + `mcpServers.time` 外科式删除、对 `-QuarantineRoot` 启用 `ValidateScript`，详见 **[docs/CLIENT-STATE-CLEANUP.md](docs/CLIENT-STATE-CLEANUP.md)**。 |
 | [scripts/pre-launch-ip-guard.ps1](scripts/pre-launch-ip-guard.ps1) | 启动前独立 IP 探测 sidecar——dot-source `VPNGuard-Common.ps1`、经 `$script:TunnelIp` 调用 `Get-CfTrace`、把 `Kind` 映射为 `PASS_*` / `WARN_*` / `FAIL_*` 判决，退出码 `0` / `2` / `3`；`Mode=Block|Warn|Report`；JSON 架构 `vpn-guard/pre-launch-ip-guard/v1` + 一行日志写到 `%ProgramData%\VPN-Guard\`；只读、无需 Admin，填补隧道掉线与下一个 `vpn-watchdog.ps1` 周期之间的竞争窗口。 |
+| [scripts/buttons/claude-cli-guarded.cmd](scripts/buttons/claude-cli-guarded.cmd) | Claude Code CLI 的预启动守护 wrapper——运行 `pre-launch-ip-guard.ps1 -Mode Block -Quiet`，仅在退出码 `0` 时经新 `cmd.exe` 窗口启动 `claude`；非标准安装可通过环境变量 `CLAUDE_CLI_EXE` 覆盖。由 `install.ps1` 复制到 `%ProgramData%\VPN-Guard\`，桌面快捷方式名为 "Claude Code (Guarded)"。 |
+| [scripts/buttons/claude-desktop-guarded.cmd](scripts/buttons/claude-desktop-guarded.cmd) | Claude Desktop (MSIX) 的预启动守护 wrapper——运行 `pre-launch-ip-guard.ps1 -Mode Block -Quiet`，仅在退出码 `0` 时调用注册的 `claude:` URI 处理器；回退路径 `shell:AppsFolder\Claude_pzs8sxrjxfjjc!App`。由 `install.ps1` 复制到 `%ProgramData%\VPN-Guard\`，桌面快捷方式名为 "Claude Desktop (Guarded)"。 |
+| [docs/PRE-LAUNCH-GUARD-WIRING.md](docs/PRE-LAUNCH-GUARD-WIRING.md) | 预启动 IP 守护的接线指南——两个桌面快捷方式、计划任务 `VPN-Guard-PreLaunchIpGuard`（Logon + NetworkProfile 10000）、`vpn-watchdog.ps1` 基线刷新、排错矩阵、如何禁用、已知限制。 |
 | [scripts/firewall-policy.ps1](scripts/firewall-policy.ps1) | WFP 执行器，支持 `ProbeSyntax`、`LockTunnel`、`LockSetupPIA`、`AllowBackupPIA`、`Status`、`Remove`——由 `install.ps1` 第 7 阶段和计划任务守护进程调用。 |
 | [scripts/register-tasks.ps1](scripts/register-tasks.ps1) | 通过 XML 注册三个计划任务（`VPN-Guard-Watchdog-Boot`、`-Watchdog`、`-SleepKill`），主体 `S-1-5-18`（SYSTEM），完整触发器覆盖（Kernel-Power 42/506/507、Power-Troubleshooter 1、NetworkProfile 10000、Boot+Logon）。 |
 | [scripts/ai-guard.ps1](scripts/ai-guard.ps1) | `SleepKill` 动作——由 Kernel-Power 42/506 触发器调用，用于在系统休眠时关闭 AI 应用。 |

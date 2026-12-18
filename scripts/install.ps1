@@ -226,7 +226,11 @@ $coreScripts = @(
     'rollback.ps1',
     'ai-guard.ps1',
     'apply-os-hygiene.ps1',
-    'test-zero-leak-pktmon.ps1'
+    'test-zero-leak-pktmon.ps1',
+    # T-12-II: pre-launch IP guard sidecar (R032 shipped the script, this line copies it
+    # to GuardDir so the two Claude wrappers in buttons/ can dot-source VPNGuard-Common.ps1
+    # and probe the tunnel BEFORE launch. Non-Admin, read-only probe.
+    'pre-launch-ip-guard.ps1'
 )
 foreach ($file in $coreScripts) {
     $src = Join-Path $srcDir $file
@@ -236,9 +240,14 @@ foreach ($file in $coreScripts) {
 }
 
 # Copy button .cmd wrappers into GuardDir (Admin-protected directory -> prevents EoP via Desktop .cmd edits)
+# T-12-II: 'claude-cli-guarded.cmd' and 'claude-desktop-guarded.cmd' are the two new
+# pre-launch guard wrappers. They reference pre-launch-ip-guard.ps1 via %~dp0 (relative
+# to the wrapper location at runtime), and their error banners reference the sidecar's
+# fixed log/JSON paths under C:\ProgramData\VPN-Guard\ — patched below via the same
+# Text.Replace that the existing buttons use, so a custom -GuardDir still works.
 $btnDir = Join-Path $srcDir 'buttons'
 if (Test-Path -LiteralPath $btnDir) {
-    foreach ($cmd in @('vpn-on.cmd', 'vpn-off.cmd', 'vpn-rollback-emergency.cmd')) {
+    foreach ($cmd in @('vpn-on.cmd', 'vpn-off.cmd', 'vpn-rollback-emergency.cmd', 'claude-cli-guarded.cmd', 'claude-desktop-guarded.cmd')) {
         $srcCmd = Join-Path $btnDir $cmd
         if (Test-Path -LiteralPath $srcCmd) {
             $rawCmd = [System.IO.File]::ReadAllText($srcCmd)
@@ -407,10 +416,15 @@ if (-not $SkipShortcuts) {
     $desktop = [Environment]::GetFolderPath('Desktop')
     if (-not [string]::IsNullOrWhiteSpace($desktop) -and (Test-Path -LiteralPath $desktop)) {
         $ws = New-Object -ComObject WScript.Shell
+        # T-12-II: two additional shortcuts for the Claude pre-launch IP guard (R032 sidecar
+        # + R033 wiring). Each wrapper runs pre-launch-ip-guard.ps1 -Mode Block -Quiet first
+        # and only invokes Claude on exit 0. See docs/PRE-LAUNCH-GUARD-WIRING.md.
         $shortcuts = @(
             @{ Name = 'VPN ON.lnk'; Target = (Join-Path $GuardDir 'vpn-on.cmd'); Desc = 'Start AI VPN tunnel and verify exit country' },
             @{ Name = 'VPN OFF (Direct IP + Kill AI).lnk'; Target = (Join-Path $GuardDir 'vpn-off.cmd'); Desc = 'Close AI+Chrome (locked) and restore direct Wi-Fi for local sites/Edge' },
-            @{ Name = 'VPN EMERGENCY ROLLBACK.lnk'; Target = (Join-Path $GuardDir 'vpn-rollback-emergency.cmd'); Desc = 'Safely remove VPN-Guard rules without touching Windows Firewall defaults' }
+            @{ Name = 'VPN EMERGENCY ROLLBACK.lnk'; Target = (Join-Path $GuardDir 'vpn-rollback-emergency.cmd'); Desc = 'Safely remove VPN-Guard rules without touching Windows Firewall defaults' },
+            @{ Name = 'Claude Code (Guarded).lnk'; Target = (Join-Path $GuardDir 'claude-cli-guarded.cmd'); Desc = 'Verify VPN tunnel and exit country BEFORE launching Claude Code CLI' },
+            @{ Name = 'Claude Desktop (Guarded).lnk'; Target = (Join-Path $GuardDir 'claude-desktop-guarded.cmd'); Desc = 'Verify VPN tunnel and exit country BEFORE launching Claude Desktop (MSIX)' }
         )
         foreach ($sc in $shortcuts) {
             if (Test-Path -LiteralPath $sc.Target) {
