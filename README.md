@@ -107,6 +107,9 @@ It does not — the kernel-level WFP rules only block tunnel egress, not malicio
 ### How do I verify my installed `claude.exe` is a genuine Anthropic build (post-Cursor-Marketplace incident)?
 Run `powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts\verify-installer-integrity.ps1`. It enumerates every `claude.exe` on disk (MSIX package, classic per-user Squirrel install, Program Files), calls `Get-AuthenticodeSignature`, and writes a JSON verdict to `%ProgramData%\VPN-Guard\integrity-report.json`. A binary is `OK_SIGNED_BY_ANTHROPIC` when its signature is `Valid` and the signer subject contains `Anthropic`; `FAIL_INVALID` on `HashMismatch`/`NotTrusted` (tampered or untrusted chain); `WARN_SIGNED_OTHER` on a valid signature with a non-Anthropic signer. Read-only, does not require Admin. Add `-StrictMode` to fail on warnings. Diagnostic only — complements the kit's egress controls, does not replace them.
 
+### What if my mobile ISP (A1 / МТС in Belarus, some Russian regional carriers) throttles or blackholes WireGuard handshakes on UDP during evening peak hours?
+Even the AmneziaWG v3.1 obfuscation that this kit already supports (T-41 / PR #4) does not always survive the heaviest DPI. In that case switch the transport to **VLESS + REALITY + XTLS-Vision over TCP/443** via sing-box 1.14+: it mimics a real TLS-1.3 handshake to a popular HTTPS site and is the current gold standard for DPI resistance in both Russia and Belarus. The watchdog, App-Scoped Kill Switch, and zero-leak `pktmon` proof run on top of sing-box the same way they run on top of AmneziaWG — see **[docs/VLESS-REALITY-TRANSPORT-RECIPE.md](docs/VLESS-REALITY-TRANSPORT-RECIPE.md)** for the step-by-step client-side recipe (install, `config.json` template, service registration, integration with `install.ps1 -TunnelClient SingBox`).
+
 ---
 
 ## Repository Map
@@ -120,6 +123,7 @@ Run `powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts\verify-inst
 | [docs/AI-AGENT-READONLY-AUDIT-PROMPT-RU.md](docs/AI-AGENT-READONLY-AUDIT-PROMPT-RU.md) | Deterministic 7-block read-only PowerShell audit prompt for fast Flash-class models. |
 | [docs/ARCHITECTURE-AND-POSTMORTEM-LESSONS-RU.md](docs/ARCHITECTURE-AND-POSTMORTEM-LESSONS-RU.md) | Postmortem of 5 fatal Windows Kill Switch anti-patterns & `Variant B` math. |
 | [docs/CLAUDE-DESKTOP-ADMIN-CONFIG.md](docs/CLAUDE-DESKTOP-ADMIN-CONFIG.md) | Optional supply-chain hardening via Claude Desktop managed-config registry policies (desktop extensions, plugin marketplaces, local MCP servers). |
+| [docs/VLESS-REALITY-TRANSPORT-RECIPE.md](docs/VLESS-REALITY-TRANSPORT-RECIPE.md) | Optional DPI-resistant transport recipe (sing-box 1.14+ with VLESS+REALITY+XTLS-Vision over TCP/443) for users whose mobile ISP blocks WireGuard handshakes — the kit's watchdog, Kill Switch, and zero-leak proof work on top of sing-box the same way they do on top of AmneziaWG. |
 | [scripts/install.ps1](scripts/install.ps1) | Turnkey installer (`-DryRun`, AmneziaWG/WireGuard auto-detect, `.conf` SID ACL lock, clean tunnel re-install, Desktop `.lnk` shortcuts). |
 | [scripts/config.example.psd1](scripts/config.example.psd1) | Zero-secret configuration template (`AiBrowserPaths`, `LocalOnlyBrowserPaths`, `SingleBrowserMode`, `EnableLocalBrowserLaunchBlock`, `AvProduct`). |
 | [scripts/VPNGuard-Common.ps1](scripts/VPNGuard-Common.ps1) | Core library: IPv4 range/CIDR complement math, 7 IPv6 prefixes, incremental CIM WFP apply, MSIX/CLI/Comet discovery, IFEO `FilterFullPath` manager. |

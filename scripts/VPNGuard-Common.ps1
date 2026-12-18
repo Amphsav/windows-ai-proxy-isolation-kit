@@ -141,11 +141,21 @@ if ($null -ne $script:ConfigPath) {
 $script:LogDir = Join-Path $script:GuardDir 'logs'
 $script:ConfPath = Join-Path $script:GuardDir ($script:TunnelAdapter + '.conf')
 
-# Resolve AmneziaWG vs WireGuard binaries & Windows service name
+# Resolve AmneziaWG vs WireGuard vs sing-box binaries & Windows service name
 $__awgGui = Join-Path $env:ProgramFiles 'AmneziaWG\amneziawg.exe'
 $__awgCli = Join-Path $env:ProgramFiles 'AmneziaWG\awg.exe'
 $__wgGui  = Join-Path $env:ProgramFiles 'WireGuard\wireguard.exe'
 $__wgCli  = Join-Path $env:ProgramFiles 'WireGuard\wg.exe'
+# T-07: sing-box 1.14+ CLI for DPI-resistant VLESS+REALITY/TCP transport (A1/MTS Belarus mobile
+# DPI blocks bare WireGuard handshakes in evening prime-time; see docs/VLESS-REALITY-TRANSPORT-RECIPE.md).
+# The user pre-registers the Windows service with `sing-box service install`; its default service name
+# is 'sing-box' and can be overridden via TunnelService in config.psd1. If the exe is not in Program
+# Files, fall back to PATH (e.g., `winget install SagerNet.sing-box`).
+$__sbExe = Join-Path $env:ProgramFiles 'sing-box\sing-box.exe'
+if (-not (Test-Path -LiteralPath $__sbExe)) {
+    $__sbCmd = Get-Command 'sing-box' -ErrorAction SilentlyContinue
+    if ($null -ne $__sbCmd) { $__sbExe = $__sbCmd.Source }
+}
 
 $__resolvedBackend = $script:TunnelClient
 if ($__resolvedBackend -eq 'Auto') {
@@ -153,6 +163,8 @@ if ($__resolvedBackend -eq 'Auto') {
         $__resolvedBackend = 'AmneziaWG'
     } elseif ((Test-Path -LiteralPath $__wgGui) -or (Get-Service -Name ('WireGuardTunnel$' + $script:TunnelAdapter) -ErrorAction SilentlyContinue)) {
         $__resolvedBackend = 'WireGuard'
+    } elseif ((Test-Path -LiteralPath $__sbExe) -or (Get-Service -Name 'sing-box' -ErrorAction SilentlyContinue)) {
+        $__resolvedBackend = 'SingBox'
     } else {
         $__resolvedBackend = 'AmneziaWG'
     }
@@ -163,6 +175,15 @@ if ($__resolvedBackend -eq 'WireGuard') {
     $script:TunnelCli = $__wgCli
     if ([string]::IsNullOrWhiteSpace($script:TunnelService)) {
         $script:TunnelService = 'WireGuardTunnel$' + $script:TunnelAdapter
+    }
+} elseif ($__resolvedBackend -eq 'SingBox') {
+    # T-07: sing-box.exe acts as both "GUI" entry point (there is no separate GUI binary) and CLI.
+    # Service name 'sing-box' is the stable convention from `sing-box service install`; override
+    # via TunnelService in config.psd1 if the user installed it under a different name.
+    $script:TunnelGui = $__sbExe
+    $script:TunnelCli = $__sbExe
+    if ([string]::IsNullOrWhiteSpace($script:TunnelService)) {
+        $script:TunnelService = 'sing-box'
     }
 } else {
     $script:TunnelGui = $__awgGui
@@ -187,6 +208,20 @@ if (Test-Path -LiteralPath $script:ConfPath) {
     } catch {
         # Fallback to TunnelIp from config.psd1 when non-Admin lacks read ACL on .conf
     }
+}
+# T-07: for SingBox, prefer the live Wintun adapter IP over the stub .conf [Interface] Address
+# the user supplies for install.ps1 binding-pass purposes. sing-box itself manages the TUN
+# interface via its own config.json; when the adapter is Up with an assigned IP, that IP is
+# what the kill switch should allow through WFP. Non-fatal on error: TunnelIp stays whatever
+# .conf or psd1 provided, so non-Admin callers and dry-runs without a live tunnel still work.
+if ($script:ResolvedTunnelClient -eq 'SingBox') {
+    try {
+        $__sbNic = Get-NetAdapter -Name $script:TunnelAdapter -ErrorAction Stop
+        $__sbIp = Get-NetIPAddress -InterfaceIndex $__sbNic.InterfaceIndex -AddressFamily IPv4 -ErrorAction Stop |
+                  Where-Object { $_.IPAddress -notlike '127.*' -and $_.IPAddress -notlike '169.254.*' } |
+                  Select-Object -First 1
+        if ($null -ne $__sbIp) { $script:TunnelIp = [string]$__sbIp.IPAddress }
+    } catch { }
 }
 
 function Invoke-RotateGuardLog {

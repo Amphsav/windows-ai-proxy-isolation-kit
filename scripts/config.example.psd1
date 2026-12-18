@@ -5,7 +5,10 @@
     # Installation directory (must be Admin-writable only to prevent local privilege escalation)
     GuardDir                     = 'C:\ProgramData\VPN-Guard'
 
-    # VPN client backend: 'Auto' (detects AmneziaWG first, then WireGuard), 'AmneziaWG', or 'WireGuard'
+    # VPN client backend: 'Auto' (detects AmneziaWG, then WireGuard, then sing-box),
+    # 'AmneziaWG', 'WireGuard', or 'SingBox' (VLESS+REALITY/TCP via sing-box 1.14+ for
+    # DPI-resistant transport when mobile ISPs block WireGuard handshakes;
+    # see docs/VLESS-REALITY-TRANSPORT-RECIPE.md)
     TunnelClient                 = 'Auto'
 
     # Tunnel adapter / config base name (matches <TunnelAdapter>.conf inside GuardDir)

@@ -87,6 +87,9 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File "C:\ProgramData\VPN-Guar
 ### 应用级 Kill Switch 与全局防火墙的核心区别是什么？
 应用级 Kill Switch 仅把目标可执行文件（`chrome.exe`、`claude.exe`、`codex.exe`、`node.exe`、`python.exe`、`comet.exe` 等）锁定到隧道 IP 与回环地址；在 `v2.3` 中还可将本地网银浏览器写入 `LocalOnlyBrowserPaths`，开启 VPN 时禁止启动，关闭 VPN 时秒解锁，兼顾安全与日常体验。
 
+### 当手机运营商（白俄罗斯 A1 / МТС、俄罗斯部分地方运营商）在晚高峰阻断或限速 WireGuard UDP 握手时怎么办？
+即便本工具包已支持的 AmneziaWG v3.1 混淆（T-41 / PR #4）也无法总是穿透最严厉的 DPI。此时请将传输切换到 **基于 TCP/443 的 VLESS + REALITY + XTLS-Vision**（通过 sing-box 1.14+）：它伪装为对主流 HTTPS 网站的真实 TLS-1.3 握手，是 2026 年俄罗斯与白俄罗斯 DPI 对抗的事实标准。看门狗、应用级 Kill Switch 与 `pktmon` 零泄漏证明在 sing-box 之上运行方式与在 AmneziaWG 之上完全一致——客户端分步配方（安装、`config.json` 模板、服务注册、与 `install.ps1 -TunnelClient SingBox` 集成）见 **[docs/VLESS-REALITY-TRANSPORT-RECIPE.md](docs/VLESS-REALITY-TRANSPORT-RECIPE.md)**。
+
 ---
 
 ## 仓库结构
@@ -100,6 +103,7 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File "C:\ProgramData\VPN-Guar
 | [docs/AI-AGENT-READONLY-AUDIT-PROMPT-RU.md](docs/AI-AGENT-READONLY-AUDIT-PROMPT-RU.md) | 确定性 7 块只读 PowerShell 审计提示词（面向快速 Flash 级别模型）。 |
 | [docs/ARCHITECTURE-AND-POSTMORTEM-LESSONS-RU.md](docs/ARCHITECTURE-AND-POSTMORTEM-LESSONS-RU.md) | 5 个致命 Windows Kill Switch 反模式复盘与 `Variant B` 数学分析。 |
 | [docs/CLAUDE-DESKTOP-ADMIN-CONFIG.md](docs/CLAUDE-DESKTOP-ADMIN-CONFIG.md) | 通过 Claude Desktop managed-config 注册表策略可选加固供应链（desktop extensions、plugin marketplaces、本地 MCP 服务器）。 |
+| [docs/VLESS-REALITY-TRANSPORT-RECIPE.md](docs/VLESS-REALITY-TRANSPORT-RECIPE.md) | 可选的 DPI 抗阻断传输配方（sing-box 1.14+ 搭配 VLESS+REALITY+XTLS-Vision 承载于 TCP/443），适用于手机运营商阻断 WireGuard 握手的用户——工具包的看门狗、Kill Switch 与零泄漏证明在 sing-box 之上与在 AmneziaWG 之上完全相同地工作。 |
 | [scripts/install.ps1](scripts/install.ps1) | 一键安装器（`-DryRun`、AmneziaWG/WireGuard 自动识别、`.conf` SID ACL 锁定、隧道干净重装、桌面 `.lnk` 快捷方式）。 |
 | [scripts/config.example.psd1](scripts/config.example.psd1) | 零机密配置模板（`AiBrowserPaths`、`LocalOnlyBrowserPaths`、`SingleBrowserMode`、`EnableLocalBrowserLaunchBlock`、`AvProduct`）。 |
 | [scripts/VPNGuard-Common.ps1](scripts/VPNGuard-Common.ps1) | 核心库：IPv4 范围/CIDR 补码数学、7 个 IPv6 前缀、通过 CIM 的 WFP 增量下发、MSIX/CLI/Comet 发现、IFEO `FilterFullPath` 管理器。 |
