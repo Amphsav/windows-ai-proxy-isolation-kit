@@ -16,7 +16,13 @@
 # Add -DryRun to validate your .conf and preview every step without changing Windows!
 
 param(
+    # T-39: fail-fast at param binding on a missing/typo'd .conf path. The body already
+    # calls Test-Path at ~line 60, but by then the Admin check has already run and the
+    # script has partially initialized; moving the check to [ValidateScript] exits
+    # cleanly during binding with a message naming the parameter, before any side effect.
     [Parameter(Mandatory = $true)]
+    [ValidateNotNullOrEmpty()]
+    [ValidateScript({ Test-Path -LiteralPath $_ -PathType Leaf })]
     [string]$ConfPath,
 
     [Parameter(Mandatory = $true)]
@@ -29,8 +35,25 @@ param(
     [ValidateSet('Auto', 'AmneziaWG', 'WireGuard')]
     [string]$TunnelClient = 'Auto',
 
+    # T-39: block path characters that corrupt downstream Copy-Item/icacls quoting and
+    # Test-Path wildcard expansion. R004 added a -replace quote escape for config.psd1;
+    # this validator rejects the input *before* it ever reaches the psd1 literal, so a
+    # path like "C:\My'Dir" or "C:\dir*foo" fails during binding rather than silently
+    # mangling later step 3 (icacls) or step 7 (dot-source of VPNGuard-Common.ps1).
+    [ValidatePattern('^[^''|<>*?]+$')]
     [string]$GuardDir = 'C:\ProgramData\VPN-Guard',
 
+    # T-39: empty is the documented default (user skips static-IP pinning). A non-empty
+    # value MUST be dotted-decimal IPv4 - [IPAddress]::TryParse alone accepts partial
+    # forms like '192.168.1' (reads as 192.168.0.1), which would silently disagree with
+    # the Cloudflare trace in watchdog comparisons. We require 4 dotted octets AND a
+    # successful TryParse (TryParse catches 256+ out-of-range octets that regex allows).
+    [ValidateScript({
+        if ([string]::IsNullOrEmpty($_)) { return $true }
+        if ($_ -notmatch '^(\d{1,3}\.){3}\d{1,3}$') { return $false }
+        $parsed = $null
+        [System.Net.IPAddress]::TryParse($_, [ref]$parsed)
+    })]
     [string]$ExpectedExitIp = '',
 
     [switch]$SkipTasks,
