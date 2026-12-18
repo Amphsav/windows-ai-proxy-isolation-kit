@@ -50,6 +50,29 @@ if ((-not $DryRun) -and (-not (Test-IsAdmin))) {
     exit 2
 }
 
+function Test-ClaudeEnvTraps {
+    # T-04: warn on "ловушка нуля" — Anthropic's env vars
+    # (CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC, DISABLE_TELEMETRY, DISABLE_ERROR_REPORTING,
+    # DO_NOT_TRACK) activate the DISABLE on ANY non-empty value, so a human-intuitive
+    # "0" or "false" is read as DISABLED, not ENABLED. To re-enable telemetry the user
+    # must DELETE the variable, not set it to a falsy string.
+    $trapVars = @('CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC', 'DISABLE_TELEMETRY', 'DISABLE_ERROR_REPORTING', 'DO_NOT_TRACK')
+    $falsy = @('0', 'false', 'False', 'FALSE', 'no', 'No', 'NO', 'off', 'Off', 'OFF', 'disabled', 'Disabled', 'DISABLED')
+    $warned = $false
+    foreach ($scope in @('User', 'Machine')) {
+        foreach ($v in $trapVars) {
+            $val = [Environment]::GetEnvironmentVariable($v, $scope)
+            if ((-not [string]::IsNullOrEmpty($val)) -and ($falsy -contains $val)) {
+                Write-Warning ('T-04 trap: $env:' + $v + '="' + $val + '" in ' + $scope + ' scope. Any non-empty value ACTIVATES the disable; "' + $val + '" looks falsy but Claude reads it as ON. To re-enable: DELETE the variable, do NOT set it to "0".')
+                $warned = $true
+            }
+        }
+    }
+    if (-not $warned) { Write-Output 'T-04 env-trap scan: OK (no falsy non-empty values on trap vars).' }
+}
+
+Test-ClaudeEnvTraps
+
 if ($All) {
     $DisableIPv6 = $true
     $SetDnsCloudflare = $true
