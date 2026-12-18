@@ -55,8 +55,13 @@ function Test-ClaudeTimeMcp {
     # into every tool-descriptor Claude sees. This is an unnecessary fingerprint
     # for users operating behind a US exit tunnel. Scan the two config files
     # (desktop and code) for an enabled "time" entry and warn.
+    # T-53: MSIX Claude Desktop virtualizes Roaming\Claude into LocalCache inside
+    # the Claude_pzs8sxrjxfjjc package (anthropics/claude-code #26073); probe both
+    # desktop-config locations so a "time" mcpServer entry on an MSIX install is
+    # not missed by the self-check.
     $probes = @(
         (Join-Path $env:APPDATA 'Claude\claude_desktop_config.json'),
+        (Join-Path $env:LOCALAPPDATA 'Packages\Claude_pzs8sxrjxfjjc\LocalCache\Roaming\Claude\claude_desktop_config.json'),
         (Join-Path $env:USERPROFILE '.claude.json')
     )
     $warned = $false
