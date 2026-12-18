@@ -28,6 +28,23 @@ $script:ExtraBlockedExePaths = @()
 $script:Piactl = 'C:\Program Files\Private Internet Access\piactl.exe'
 $script:V6BlockPrefixes = @('2000::/3', 'fc00::/7', 'fe80::/10', '::ffff:0:0/96', '64:ff9b::/96', '64:ff9b:1::/48', '100::/64')
 
+# T-38: Anthropic destination prefixes for the second-layer defense (R019).
+# Primary program-scoped rules (VPN-Guard-AIBlock-*) only cover the whitelist in
+# Get-AiExeTargets. A renamed/portable/unknown AI exe not in that whitelist can still
+# reach Anthropic directly. These CIDRs block ANY process (no -Program filter) from
+# reaching Anthropic's fixed ranges through physical NICs; the tunnel adapter is excluded
+# by the -Physical filter in Get-PhysicalNicNames, so legit traffic through the VPN
+# still flows. Source: https://platform.claude.com/docs/en/api/ip-addresses - "Inbound IP
+# addresses" section; the page explicitly states "The inbound range 160.79.104.0/23 is
+# part of the outbound range 160.79.104.0/21. That's intended, and a firewall rule for
+# one direction doesn't cover the other." 153.61.224.0/22 and 2607:6bc0::/48 are cited
+# by panel R001 convergence (grokbuild yoruuuchan) and by Loyalsoldier/geoip PR #425
+# (which references the same docs page). Verified 2026-12-17; re-check quarterly.
+# If Anthropic adds a prefix, append it here; a stale list degrades to R018 behavior
+# (per-exe rules still cover known paths), not a silent hole.
+$script:AnthropicCidrsV4 = @('160.79.104.0/23', '153.61.224.0/22')
+$script:AnthropicCidrsV6 = @('2607:6bc0::/48')
+
 # Load config.psd1 from script directory first, then GuardDir fallback
 $__cfgCandidates = @()
 if (-not [string]::IsNullOrWhiteSpace($PSScriptRoot)) {
@@ -988,9 +1005,79 @@ function Get-AddressMode {
     return 'cidr'
 }
 
+# T-38: enumerate physical Ethernet/Wi-Fi NICs for the Anthropic-CIDR rule. Pattern
+# mirrors apply-os-hygiene.ps1:137. Get-NetAdapter -Physical already excludes most
+# virtual adapters; the regex is a defense-in-depth backstop for builds where
+# WireGuard/AmneziaWG register as physical.
+function Get-PhysicalNicNames {
+    $nics = @(Get-NetAdapter -Physical -ErrorAction SilentlyContinue | Where-Object {
+            ($_.Status -eq 'Up') -and
+            ($_.InterfaceDescription -notmatch 'WireGuard|Amnezia|Wintun|TAP|Hyper-V|Loopback|Bluetooth')
+        })
+    $names = New-Object System.Collections.Generic.List[string]
+    foreach ($nic in $nics) {
+        $n = [string]$nic.Name
+        if ($n.Length -gt 0) { $names.Add($n) | Out-Null }
+    }
+    return $names.ToArray()
+}
+
+# T-38: Create or refresh the Anthropic destination-CIDR Block rules on physical NICs.
+# Second defense layer: NO -Program filter, so ANY process (renamed/portable/unknown AI
+# exe, WSL forwarding, extension native host) reaching Anthropic's fixed ranges through
+# a physical NIC is blocked. The tunnel adapter is excluded by Get-NetAdapter -Physical,
+# so traffic through the VPN still flows. Group VPN-Guard-Anthropic-CIDR makes
+# Invoke-RemoveGuardRules clean it up automatically (VPN-Guard-* wildcard in
+# Get-GuardRuleNames). Idempotent: existing rules are removed and recreated so that a
+# NIC-set change (unplug/plug ethernet, switch Wi-Fi) refreshes the InterfaceAlias
+# binding. Returns a sentinel instead of throwing on no-physical-NIC-up (test VM,
+# airplane mode) so Invoke-LockAwgRules stays non-fatal.
+function Invoke-ApplyAnthropicCidrBlock {
+    $nicNames = @(Get-PhysicalNicNames)
+    if ($nicNames.Count -eq 0) {
+        return 'ANTHROPIC_CIDR_SKIPPED reason=no-physical-nic-up'
+    }
+    $plan = @(
+        @{ Name = 'VPN-Guard-Anthropic-CIDR-v4'; Addrs = @($script:AnthropicCidrsV4) }
+        @{ Name = 'VPN-Guard-Anthropic-CIDR-v6'; Addrs = @($script:AnthropicCidrsV6) }
+    )
+    $created = 0
+    $updated = 0
+    foreach ($item in $plan) {
+        $rName = [string]$item.Name
+        $addrs = @($item.Addrs)
+        if ($addrs.Count -eq 0) { continue }
+        $existing = Get-NetFirewallRule -Name $rName -ErrorAction SilentlyContinue
+        if ($null -ne $existing) {
+            Remove-NetFirewallRule -Name $rName -ErrorAction SilentlyContinue
+            $updated++
+        } else {
+            $created++
+        }
+        $desc = 'T-38 anthropic-cidr-fallback (destination-scope, all programs)'
+        New-NetFirewallRule -Name $rName -DisplayName $rName `
+            -Group 'VPN-Guard-Anthropic-CIDR' `
+            -Direction Outbound -Action Block `
+            -Profile Any `
+            -InterfaceAlias $nicNames `
+            -RemoteAddress $addrs `
+            -Description $desc -Enabled True -ErrorAction Stop | Out-Null
+    }
+    return ('ANTHROPIC_CIDR_APPLIED nics=' + $nicNames.Count + ' created=' + $created + ' updated=' + $updated)
+}
+
 function Invoke-LockAwgRules {
     $mode = Get-AddressMode
-    return (Invoke-ApplyAiBlock -AllowIp $script:TunnelIp -Mode $mode)
+    $primary = Invoke-ApplyAiBlock -AllowIp $script:TunnelIp -Mode $mode
+    # T-38: second-layer destination-CIDR block on physical NICs for ALL programs.
+    # Non-fatal: a failure here still keeps the primary per-exe block in place, so the
+    # behavior degrades to pre-R019 (program-scoped only), not to "no protection".
+    try {
+        $cidr = Invoke-ApplyAnthropicCidrBlock
+    } catch {
+        $cidr = 'ANTHROPIC_CIDR_FAIL error=' + ([string]$_.Exception.Message)
+    }
+    return ($primary + ' ' + $cidr)
 }
 
 function Get-Wgpia0Ipv4 {
