@@ -220,8 +220,55 @@ function Get-SetupRuleVerdict {
     return @{ Bad = $bad; V4 = $v4ok; V6 = $v6ok; Count = $rules.Count; PythonPath = $pythonPath }
 }
 
+function Test-ProbeBinaryTrusted {
+    # T-33: refuse to execute a user-writable python.exe under admin/SYSTEM context.
+    # Non-admin user placing a backdoored python.exe in %LOCALAPPDATA%\Programs\Python\*
+    # or %USERPROFILE%\.local\bin would otherwise gain admin rights at the next LockSetupPIA
+    # invocation. Only system-installed python or an Authenticode-signed binary from a known
+    # interpreter publisher is allowed to run under elevated context.
+    param([Parameter(Mandatory = $true)][string]$Path)
+    if ([string]::IsNullOrWhiteSpace($Path)) { return $false }
+    if (-not (Test-Path -LiteralPath $Path)) { return $false }
+    $resolved = (Get-Item -LiteralPath $Path -ErrorAction SilentlyContinue).FullName
+    if ([string]::IsNullOrWhiteSpace($resolved)) { return $false }
+    $low = $resolved.ToLowerInvariant()
+    # System-managed paths (implicit trust; Get-AiExeTargets excludes most of these but defense in depth).
+    $systemPrefixes = @(
+        ($env:WinDir + '\system32\').ToLowerInvariant(),
+        ($env:WinDir + '\syswow64\').ToLowerInvariant(),
+        ($env:ProgramFiles + '\python').ToLowerInvariant(),
+        ((${env:ProgramFiles(x86)}) + '\python').ToLowerInvariant()
+    )
+    foreach ($prefix in $systemPrefixes) {
+        if ([string]::IsNullOrWhiteSpace($prefix)) { continue }
+        if ($low.StartsWith($prefix)) { return $true }
+    }
+    # Authenticode signature + trusted-publisher whitelist.
+    $sig = $null
+    try { $sig = Get-AuthenticodeSignature -LiteralPath $resolved -ErrorAction Stop } catch { return $false }
+    if ($null -eq $sig -or $sig.Status -ne 'Valid') { return $false }
+    $subject = [string]$sig.SignerCertificate.Subject
+    if ([string]::IsNullOrWhiteSpace($subject)) { return $false }
+    $trustedSigners = @(
+        'Python Software Foundation',
+        'Anaconda, Inc.',
+        'Continuum Analytics, Inc.',
+        'Microsoft Corporation'
+    )
+    foreach ($signer in $trustedSigners) {
+        if ($subject -like ('*' + $signer + '*')) { return $true }
+    }
+    return $false
+}
+
 function Invoke-PythonEgressProbe {
     param([Parameter(Mandatory = $true)][string]$PythonPath)
+    # T-33 LPE guard: never execute an unsigned or untrusted python.exe under elevated context.
+    # Return a sentinel line instead of throwing so Invoke-LockSetupPia can continue without
+    # the optional egress probe but still finish the rule-verdict path.
+    if (-not (Test-ProbeBinaryTrusted -Path $PythonPath)) {
+        return ('TRACE_PY_SKIPPED kind=UNTRUSTED path=' + $PythonPath)
+    }
     $probePy = Join-Path $script:GuardDir 'setup-pia-probe.py'
     $blockedPy = ($script:BlockedCountries | ForEach-Object { '"' + $_ + '"' }) -join ','
     $code = @(
@@ -343,6 +390,9 @@ function Invoke-LockSetupPia {
         if (-not [string]::IsNullOrWhiteSpace([string]$verdict.PythonPath)) {
             $pyTrace = Invoke-PythonEgressProbe -PythonPath ([string]$verdict.PythonPath)
             Write-Output $pyTrace
+            if ($pyTrace -match '^TRACE_PY_SKIPPED') {
+                Write-Output 'NOTE: python egress probe skipped - interpreter not in trusted signer whitelist (T-33 LPE guard). Rule verdict above still applies.'
+            }
         }
         Write-Output 'SETUP_PIA_EXCEPTION=OK'
     } catch {
