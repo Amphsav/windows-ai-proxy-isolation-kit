@@ -71,7 +71,21 @@ param(
     # HRESULT 0x80073CF6 wedged-package trap (claudeissues #56949, #66635, #73505, #87314).
     # No flag passthrough (no -IncludeCredentials, -IncludeProjectClaudeDirs, -CleanTimeMcp);
     # users who need those options should run clean-claude-state.ps1 directly.
-    [switch]$ResetState
+    [switch]$ResetState,
+
+    # T-12-III (R037): apply the hard-enforcement pre-launch IP guard (IFEO Debugger on
+    # claude.exe + AppLocker SCRIPT rule denying claude.ps1 under fnm_multishells shim).
+    # Opt-in. See docs/HARD-BLOCK-WIRING.md for the full trade-off discussion (brick risk,
+    # Defender heuristic, AppIDSvc change, Start Menu bypass). Applied AFTER Phase 8.
+    [switch]$HardBlockClaude,
+
+    # T-12-III (R037): one-command rollback of -HardBlockClaude. Runs the standalone
+    # remove-hardblock-policy.ps1; the rest of install.ps1 is skipped (no tunnel work,
+    # no .conf parse). -ConfPath and -ExpectedLoc are still Mandatory at the PS binding
+    # layer; pass any existing readable file for -ConfPath and a 2-letter -ExpectedLoc.
+    # For an admin-free diagnostic snapshot, run `remove-hardblock-policy.ps1 -Diagnostic`
+    # directly.
+    [switch]$RemoveHardBlock
 )
 
 $ErrorActionPreference = 'Stop'
@@ -180,6 +194,30 @@ function Invoke-ResetState {
 if ((-not $DryRun) -and (-not (Test-IsAdmin))) {
     Write-Error 'install.ps1 must be run as Administrator (or pass -DryRun to preview).'
     exit 2
+}
+
+if ($HardBlockClaude -and $RemoveHardBlock) {
+    Write-Error 'install.ps1: -HardBlockClaude and -RemoveHardBlock are mutually exclusive. Pick one.'
+    exit 2
+}
+
+if ($RemoveHardBlock) {
+    # R037 T-12-III: standalone rollback. Prefer the sibling script (fresh clone), then
+    # fall back to the copy in GuardDir (if the kit was installed previously).
+    $removeScript = Join-Path $PSScriptRoot 'remove-hardblock-policy.ps1'
+    if (-not (Test-Path -LiteralPath $removeScript -PathType Leaf)) {
+        $removeScript = Join-Path $GuardDir 'remove-hardblock-policy.ps1'
+    }
+    if (-not (Test-Path -LiteralPath $removeScript -PathType Leaf)) {
+        Write-Error ('remove-hardblock-policy.ps1 not found at ' + $PSScriptRoot + ' or ' + $GuardDir + '. Re-clone the kit or restore the scripts folder.')
+        exit 2
+    }
+    if ($DryRun) {
+        & powershell.exe -NoProfile -ExecutionPolicy Bypass -File $removeScript -GuardDir $GuardDir -DryRun
+    } else {
+        & powershell.exe -NoProfile -ExecutionPolicy Bypass -File $removeScript -GuardDir $GuardDir
+    }
+    exit $LASTEXITCODE
 }
 
 if ($ResetState) {
@@ -334,7 +372,16 @@ $coreScripts = @(
     # T-12-II: pre-launch IP guard sidecar (R032 shipped the script, this line copies it
     # to GuardDir so the two Claude wrappers in buttons/ can dot-source VPNGuard-Common.ps1
     # and probe the tunnel BEFORE launch. Non-Admin, read-only probe.
-    'pre-launch-ip-guard.ps1'
+    'pre-launch-ip-guard.ps1',
+    # T-12-III (R037): hard-enforcement policy scripts. Admin-only. Opt-in via
+    # install.ps1 -HardBlockClaude; rollback via install.ps1 -RemoveHardBlock or the
+    # standalone remove-hardblock-policy.ps1. See docs/HARD-BLOCK-WIRING.md.
+    'apply-hardblock-policy.ps1',
+    'remove-hardblock-policy.ps1',
+    # T-12-III (R037): dispatcher called by VPN-Guard-MSIX-Rebuild scheduled task after
+    # any MSIX install/update/uninstall. Chains firewall-policy -LockTunnel with
+    # apply-hardblock -Mode Refresh so both layers stay current on a new MSIX install.
+    'msix-rebuild-dispatcher.ps1'
 )
 foreach ($file in $coreScripts) {
     $src = Join-Path $srcDir $file
@@ -351,7 +398,11 @@ foreach ($file in $coreScripts) {
 # Text.Replace that the existing buttons use, so a custom -GuardDir still works.
 $btnDir = Join-Path $srcDir 'buttons'
 if (Test-Path -LiteralPath $btnDir) {
-    foreach ($cmd in @('vpn-on.cmd', 'vpn-off.cmd', 'vpn-rollback-emergency.cmd', 'claude-cli-guarded.cmd', 'claude-desktop-guarded.cmd')) {
+    # T-12-III (R037): 'claude-ifeo-wrapper.cmd' is the IFEO Debugger target. It must sit
+    # beside pre-launch-ip-guard.ps1 so %~dp0 resolves correctly. Copied unconditionally
+    # (not only under -HardBlockClaude) so a later `install.ps1 -HardBlockClaude` without
+    # re-copying the scripts still finds it.
+    foreach ($cmd in @('vpn-on.cmd', 'vpn-off.cmd', 'vpn-rollback-emergency.cmd', 'claude-cli-guarded.cmd', 'claude-desktop-guarded.cmd', 'claude-ifeo-wrapper.cmd')) {
         $srcCmd = Join-Path $btnDir $cmd
         if (Test-Path -LiteralPath $srcCmd) {
             $rawCmd = [System.IO.File]::ReadAllText($srcCmd)
@@ -543,7 +594,25 @@ if (-not $SkipShortcuts) {
     }
 }
 
-Write-GuardLog 'install.log' ('INSTALL_OK client=' + $resolvedClient + ' svc=' + $tunnelSvc + ' ip=' + $parsedIp + ' ' + (Format-TracePublic $lastTrace))
+# 9. T-12-III (R037): apply hard-enforcement policy if -HardBlockClaude was passed.
+# Runs AFTER Phase 8 shortcuts so the IFEO wrapper + apply script are already in GuardDir.
+# Exit code is reported but does NOT abort the install - a partial hard-block apply is
+# visible in hardblock-report.json and can be re-attempted or rolled back independently.
+if ($HardBlockClaude) {
+    $applyScript = Join-Path $GuardDir 'apply-hardblock-policy.ps1'
+    if (Test-Path -LiteralPath $applyScript -PathType Leaf) {
+        Write-Output 'RUNNING: apply-hardblock-policy.ps1 -Mode Apply'
+        & powershell.exe -NoProfile -ExecutionPolicy Bypass -File $applyScript -Mode Apply -GuardDir $GuardDir
+        $hbExit = $LASTEXITCODE
+        if ($hbExit -ne 0) {
+            Write-Warning ('apply-hardblock-policy.ps1 exited ' + $hbExit + '. Install remains armed; see ' + (Join-Path $GuardDir 'hardblock-report.json') + '. Rollback: install.ps1 -RemoveHardBlock (or remove-hardblock-policy.ps1 directly).')
+        }
+    } else {
+        Write-Warning ('apply-hardblock-policy.ps1 missing at ' + $applyScript + ' - hard-block NOT applied. Re-run install.ps1 -HardBlockClaude after restoring the scripts folder.')
+    }
+}
+
+Write-GuardLog 'install.log' ('INSTALL_OK client=' + $resolvedClient + ' svc=' + $tunnelSvc + ' ip=' + $parsedIp + ' hardblock=' + $HardBlockClaude + ' ' + (Format-TracePublic $lastTrace))
 Write-Output '=== INSTALL_COMPLETE_OK ==='
 Write-Output 'Next recommended steps:'
 Write-Output ('  1. OS Hygiene:   powershell.exe -NoProfile -ExecutionPolicy Bypass -File "' + (Join-Path $GuardDir 'apply-os-hygiene.ps1') + '" -All -Timezone "Eastern Standard Time" -GeoId 244')

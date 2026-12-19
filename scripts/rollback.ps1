@@ -14,6 +14,23 @@ if ($MyInvocation.InvocationName -eq '.') { return }
 
 # Step 0 (BEFORE Disable-GuardTasks and BEFORE mutex): always release IFEO local-browser launch-block
 try { $ifeoOff = Disable-LocalBrowserLaunchBlock; Write-GuardLog 'vpn-toggle.log' ('ROLLBACK pre-mutex ' + $ifeoOff) } catch { }
+
+# Step 0.5 T-12-III (R037): release hard-enforcement pre-launch IP guard if applied.
+# Non-fatal: if remove-hardblock-policy.ps1 is missing (older install) or no policy was
+# applied, we skip without failing the rollback. Idempotent: the remove script itself
+# is a no-op when no state is present.
+try {
+    $removeHb = Join-Path $script:GuardDir 'remove-hardblock-policy.ps1'
+    if (Test-Path -LiteralPath $removeHb -PathType Leaf) {
+        & powershell.exe -NoProfile -ExecutionPolicy Bypass -File $removeHb -GuardDir $script:GuardDir 2>&1 | Out-Null
+        Write-GuardLog 'vpn-toggle.log' ('ROLLBACK hardblock remove exit=' + $LASTEXITCODE)
+    } else {
+        Write-GuardLog 'vpn-toggle.log' 'ROLLBACK hardblock remove skipped: script missing'
+    }
+} catch {
+    Write-GuardLog 'vpn-toggle.log' ('ROLLBACK hardblock remove error: ' + $_.Exception.Message)
+}
+
 Set-ManualOffFlag
 Write-GuardLog 'vpn-toggle.log' 'ROLLBACK flag set'
 $disabled = Disable-GuardTasks

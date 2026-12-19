@@ -194,7 +194,15 @@ $preGuardTriggers = @'
 $bootArgs = '-NoProfile -ExecutionPolicy Bypass -File "' + (Join-Path $root 'vpn-watchdog.ps1') + '" -OnBoot'
 $watchArgs = '-NoProfile -ExecutionPolicy Bypass -File "' + (Join-Path $root 'vpn-watchdog.ps1') + '"'
 $sleepArgs = '-NoProfile -ExecutionPolicy Bypass -File "' + (Join-Path $root 'ai-guard.ps1') + '" -IncludeChrome -ConfirmKill'
-$msixArgs = '-NoProfile -ExecutionPolicy Bypass -File "' + (Join-Path $root 'firewall-policy.ps1') + '" -Action LockTunnel'
+# T-12-III (R037): dispatcher chains firewall-policy -LockTunnel with apply-hardblock -Mode Refresh.
+# If the dispatcher is missing (older install), fall back to firewall-policy directly so the task
+# still rebuilds per-exe WFP rules on MSIX install/update/uninstall.
+$msixDispatcher = Join-Path $root 'msix-rebuild-dispatcher.ps1'
+if (Test-Path -LiteralPath $msixDispatcher) {
+    $msixArgs = '-NoProfile -ExecutionPolicy Bypass -File "' + $msixDispatcher + '"'
+} else {
+    $msixArgs = '-NoProfile -ExecutionPolicy Bypass -File "' + (Join-Path $root 'firewall-policy.ps1') + '" -Action LockTunnel'
+}
 $preGuardArgs = '-NoProfile -ExecutionPolicy Bypass -File "' + (Join-Path $root 'pre-launch-ip-guard.ps1') + '" -Mode Report -Quiet'
 
 Register-GuardTaskSafe -Name 'VPN-Guard-Watchdog-Boot' -Xml (New-GuardTaskXml -Arguments $bootArgs -Triggers $bootTriggers -Limit 'PT10M')
