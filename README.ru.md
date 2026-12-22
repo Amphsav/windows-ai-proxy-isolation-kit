@@ -1,6 +1,6 @@
-> **English Summary:** App-scoped WireGuard and AmneziaWG kill switch (`Variant B`, v2.4) for Windows 10/11. Pins AI apps, CLIs, MCP runtimes, and your chosen AI browser strictly to the VPN tunnel without setting a global outbound block, prevents accidental launches of local-only browsers via IFEO `FilterFullPath`, and verifies `0` leaked packets with `pktmon`.
+> **English Summary:** App-scoped WireGuard and AmneziaWG kill switch (`Variant B`, v2.4.1) for Windows 10/11. Pins AI apps, CLIs, MCP runtimes, and your chosen AI browser strictly to the VPN tunnel without setting a global outbound block, prevents accidental launches of local-only browsers via IFEO `FilterFullPath`, and verifies `0` leaked packets with `pktmon`.
 
-# Windows AI Proxy & VPN Egress Isolation Kit (`Variant B` · v2.4)
+# Windows AI Proxy & VPN Egress Isolation Kit (`Variant B` · v2.4.1)
 
 <p align="center">
   <a href="README.md">🇺🇸 English</a> &nbsp;|&nbsp;
@@ -12,13 +12,18 @@
   <img src="https://img.shields.io/badge/Platform-Windows%2010%20%2F%2011-0078D6?style=flat-square&logo=windows" alt="Windows 10/11" />
   <img src="https://img.shields.io/badge/PowerShell-5.1%2B-5391FE?style=flat-square&logo=powershell" alt="PowerShell 5.1+" />
   <img src="https://img.shields.io/badge/Tunnel-AmneziaWG%20%7C%20WireGuard-88171A?style=flat-square" alt="AmneziaWG and WireGuard" />
-  <img src="https://img.shields.io/badge/Release-v2.4-2EA043?style=flat-square" alt="Release v2.4" />
+  <img src="https://img.shields.io/badge/Release-v2.4.1-2EA043?style=flat-square" alt="Release v2.4.1" />
   <img src="https://img.shields.io/badge/License-MIT-blue?style=flat-square" alt="MIT License" />
 </p>
 
 > **Готовый отказоустойчивый App-Scoped Kill Switch для Windows 10/11 (включая Windows 11 Home) поверх AmneziaWG 3.x и WireGuard.** Привязывает ИИ-клиенты (Claude, ChatGPT/Codex, Gemini/Antigravity, OpenCode, Grok, Perplexity Comet), MCP-рантаймы и выбранный ИИ-браузер строго к туннелю (`0` пакетов утечки по `pktmon`), **запрещает случайный запуск локальных браузеров (Firefox / Яндекс)** при включённом прокси через IFEO `FilterFullPath`, закрывает утечки IPv6 / WebRTC / DNS / сна S0 / антивирусного HTTPS MITM и **никогда не «окирпичивает» Wi-Fi и DNS Windows**.
 
 ---
+
+## Что нового в `v2.4.1` (гигиена MCP-коннекторов без следов)
+1. **Чистка Machine PATH:** `apply-os-hygiene.ps1 -StripVpnFromPath` (входит в `-All`) удаляет папки `AmneziaWG` / `WireGuard` из Machine PATH как `REG_EXPAND_SZ`, пишет бэкап неразвёрнутого значения и шлёт `WM_SETTINGCHANGE`. Повторите после MSI-апгрейда. Обёртка `.cmd`, которая ставит `PATH` и делает `start claude:`, **не** чистит MSIX `Claude.exe`.
+2. **Нейтральные MCP-раннеры:** [`scripts/scrapers/net_route_cfg.example.py`](scripts/scrapers/net_route_cfg.example.py), [`cloak-runner.example.py`](scripts/scrapers/cloak-runner.example.py), [`scrapling-runner.example.py`](scripts/scrapers/scrapling-runner.example.py) (фикс Scrapling 0.5.1+ `serve()`, редактура полей сессии, санитарный child `PATH`). Старые примеры с `proxy` в имени файла сняты.
+3. **Гайд:** [docs/MCP-CONNECTOR-HYGIENE-RU.md](docs/MCP-CONNECTOR-HYGIENE-RU.md) ([EN](docs/MCP-CONNECTOR-HYGIENE-EN.md)) — ловушка MSIX, три рабочих слоя, junction для кириллицы в PATH, ротация MCP-логов.
 
 ## Что нового в `v2.4` (Zero-Brick Resilience)
 1. **Исправлен дедлок «интернет не работает вообще»:** мёртвый туннель AmneziaWG/WireGuard с `0.0.0.0/0` больше не ослепляет `NlaSvc`, из‑за чего сторож вечно пропускал fail-count. Теперь при отсутствии шлюза Wi-Fi мёртвый туннель останавливается, а при живом шлюзе всегда крутится Circuit-Breaker.
@@ -87,6 +92,7 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\scripts\install.ps1 `
 
 # 3. Системная гигиена Windows 10/11
 # DHCP DNS на физическом Wi-Fi теперь безопасный default у -All.
+# -All также запускает -StripVpnFromPath (чистка Machine PATH от папок AmneziaWG/WireGuard).
 # -SetDnsCloudflare только если вы сами хотите 1.1.1.1 и провайдер не режет UDP/53.
 # Важно: Windows GeoId (244 для US) НЕ равен Chrome countryid_at_install (21843 для US)!
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File "C:\ProgramData\VPN-Guard\apply-os-hygiene.ps1" `
@@ -123,6 +129,9 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File "C:\ProgramData\VPN-Guar
 ### Хочу чистую переустановку одной командой — может ли `install.ps1` сам стереть состояние и поставить заново?
 Да — добавь к `install.ps1` ключ `-ResetState`. Он запустит `clean-claude-state.ps1 -Execute -SkipConfirmation` ДО Phase 1 инсталлятора, с интерактивным вопросом `Y/N` чтобы сначала сделать `Remove-AppxPackage` над Claude MSIX (именно это и предотвращает «половинчатое» состояние, когда очередная переустановка MSIX падает с HRESULT `0x80073CF6`; claudeissues `#56949`, `#66635`, `#73505`, `#87314`). `-DryRun` покажет полный план, ничего не трогая. Прочие ключи `clean-claude-state.ps1` не пробрасываются — если нужны `-IncludeCredentials`, `-IncludeProjectClaudeDirs` или `-CleanTimeMcp`, запускай скрипт чистки напрямую. Подробнее — секция «Integration with install.ps1 -ResetState» в [docs/CLIENT-STATE-CLEANUP.md](docs/CLIENT-STATE-CLEANUP.md).
 
+### Почему Claude Desktop пишет `C:\Program Files\AmneziaWG\` в лог на каждый запуск MCP, и почему `.cmd` с `PATH` + `start claude:` это не лечит?
+MSI AmneziaWG / WireGuard дописывает свою папку в **Machine** `PATH`. Claude Desktop сбрасывает этот массив в `mcp-server-*.log` при каждом старте сервера. MSIX `Claude.exe` активируется через DCOM / Explorer, поэтому окружение родительского `.cmd` игнорируется. Запустите `apply-os-hygiene.ps1 -StripVpnFromPath` (входит в `-All`), пропишите чистый блок `env` (с `PATHEXT`, `SystemRoot`, `WINDIR`, `COMSPEC`, `USERPROFILE`) на каждый MCP и используйте нейтральные раннеры в `scripts/scrapers/`. Полный разбор: **[docs/MCP-CONNECTOR-HYGIENE-RU.md](docs/MCP-CONNECTOR-HYGIENE-RU.md)** ([EN](docs/MCP-CONNECTOR-HYGIENE-EN.md)). После MSI-апгрейда AmneziaWG / WireGuard повторите `-StripVpnFromPath`.
+
 ### Как проверить что туннель жив и US exit IP правильный ДО запуска Claude, а не через три минуты когда отработает watchdog?
 Запусти `powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\scripts\pre-launch-ip-guard.ps1`. Он дёргает `Get-CfTrace` через `$script:TunnelIp` (curl `--interface` к адресу туннеля — на упавшем туннеле обращение не может «сорваться» на физическую NIC), классифицирует Cloudflare trace в один вердикт (`PASS_STATIC_EXIT` / `PASS_LOC_EXIT` / `WARN_FALLBACK_EXIT_IP` / `FAIL_FALLBACK_EXIT_IP_DRIFT` / `FAIL_BLOCKED_ORIGIN` / `FAIL_UNBOUND` / `FAIL_UNREACHABLE`) и выходит с `0` при pass/warn, `2` при drift (туннель поднят, но exit не тот), `3` при упавшем туннеле. Read-only, без Admin, никаких `Set-*`/`Add-*` — только одна JSON-сводка плюс одна log-строка в `%ProgramData%\VPN-Guard\`. `-Mode Warn` логирует drift без блока; `-Mode Report` — тихий probe. Закрывает окно между падением туннеля и следующим циклом `vpn-watchdog.ps1` (~3 мин) — watchdog остаётся периодическим sweep-ом, а это gate ПЕРЕД первым байтом.
 
@@ -158,7 +167,8 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File "C:\ProgramData\VPN-Guar
 | [scripts/install.ps1](scripts/install.ps1) | Инсталлятор «под ключ» (Шаг 0 точка восстановления + спасалка, `-DryRun`, автоопределение AmneziaWG/WireGuard, SID ACL-блокировка `.conf`, auto `PersistentKeepalive = 25` на копии в GuardDir, чистая переустановка туннеля, ярлыки `.lnk` на Рабочий стол). Ключ `-ResetState` перед первой фазой запускает `clean-claude-state.ps1 -Execute -SkipConfirmation` с интерактивным `Y/N` на `Remove-AppxPackage` MSIX (чтобы не поймать HRESULT `0x80073CF6` при следующей переустановке Claude Desktop). |
 | [scripts/config.example.psd1](scripts/config.example.psd1) | Шаблон конфигурации без секретов (`AiBrowserPaths`, `LocalOnlyBrowserPaths`, `SingleBrowserMode`, `EnableLocalBrowserLaunchBlock`, `AvProduct`). |
 | [scripts/VPNGuard-Common.ps1](scripts/VPNGuard-Common.ps1) | Основная библиотека: математика IPv4 range/CIDR complement, 7 IPv6-префиксов, инкрементальное применение WFP через CIM, обнаружение MSIX/CLI/Comet, менеджер IFEO `FilterFullPath`. |
-| [scripts/apply-os-hygiene.ps1](scripts/apply-os-hygiene.ps1) | Автоматизация гигиены Windows 10/11 (IPv6, **DHCP DNS на Wi-Fi по умолчанию в `-All`**, опциональный `-SetDnsCloudflare`, SMHNR, TZ/`GeoId`, запрет доступа к геолокации, S0 Disconnected, политики Chrome/Edge, ручная блокировка GoogleUpdater, JSON-снимок до гигиены). |
+| [scripts/apply-os-hygiene.ps1](scripts/apply-os-hygiene.ps1) | Автоматизация гигиены Windows 10/11 (IPv6, **DHCP DNS на Wi-Fi по умолчанию в `-All`**, опциональный `-SetDnsCloudflare`, **`-StripVpnFromPath` (включён в `-All`)**, SMHNR, TZ/`GeoId`, запрет доступа к геолокации, S0 Disconnected, политики Chrome/Edge, ручная блокировка GoogleUpdater, JSON-снимок до гигиены). |
+| [docs/MCP-CONNECTOR-HYGIENE-RU.md](docs/MCP-CONNECTOR-HYGIENE-RU.md) · [EN](docs/MCP-CONNECTOR-HYGIENE-EN.md) | Гигиена MCP-коннекторов без следов: чистка Machine PATH, ловушка MSIX, чистый `env` на каждый MCP, junction для кириллицы, ротация MCP-логов. |
 | [scripts/vpn-toggle.ps1](scripts/vpn-toggle.ps1) | Безопасный обработчик `On` / `Off` / `BackupPIA` с авто-рестартом по stale handshake, жизненным циклом IFEO и сохранением Wi-Fi при сбое. |
 | [scripts/vpn-watchdog.ps1](scripts/vpn-watchdog.ps1) | Умный сторож S0/boot с anti-flapping Circuit-Breaker и `SleepKill` (`PT0S`). |
 | [scripts/test-zero-leak-pktmon.ps1](scripts/test-zero-leak-pktmon.ps1) | Доказательство 0 утечек пакетным `pktmon` + positive Wi-Fi control (JSON-verdict). |
@@ -172,7 +182,9 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File "C:\ProgramData\VPN-Guar
 | [scripts/firewall-policy.ps1](scripts/firewall-policy.ps1) | Исполнитель WFP для `ProbeSyntax`, `LockTunnel`, `LockSetupPIA`, `AllowBackupPIA`, `Status`, `Remove` — вызывается `install.ps1` фаза 7 и запланированным сторожем. |
 | [scripts/register-tasks.ps1](scripts/register-tasks.ps1) | Регистрирует три задачи Планировщика через XML (`VPN-Guard-Watchdog-Boot`, `-Watchdog`, `-SleepKill`), principal `S-1-5-18` (SYSTEM), полное покрытие триггеров (Kernel-Power 42/506/507, Power-Troubleshooter 1, NetworkProfile 10000, Boot+Logon). |
 | [scripts/ai-guard.ps1](scripts/ai-guard.ps1) | Действие `SleepKill` — вызывается триггером Kernel-Power 42/506 для закрытия ИИ-приложений при переходе в сон. |
-| [scripts/scrapers/](scripts/scrapers/) | Шаблоны fail-closed secondary proxy wrapper для `cloakbrowser` / `Scrapling`. |
+| [scripts/scrapers/net_route_cfg.example.py](scripts/scrapers/net_route_cfg.example.py) | Нейтральный загрузчик `NET_ROUTE_URL`, `sanitize_child_path()`, fail-closed TCP-проверка. |
+| [scripts/scrapers/cloak-runner.example.py](scripts/scrapers/cloak-runner.example.py) | Нейтральный раннер cloakbrowser-mcp (флаги Chromium, чистка lock-файлов, `--self-test`). |
+| [scripts/scrapers/scrapling-runner.example.py](scripts/scrapers/scrapling-runner.example.py) | Нейтральный раннер Scrapling MCP (фикс `serve()` 0.5.1+, `_redact_obj`, патчи конструкторов/инструментов). |
 
 ---
 

@@ -1,6 +1,6 @@
-> **English Summary:** App-scoped WireGuard and AmneziaWG kill switch (`Variant B`, v2.4) for Windows 10/11. Pins AI apps, CLIs, MCP runtimes, and your chosen AI browser strictly to the VPN tunnel without setting a global outbound block, prevents accidental launches of local-only browsers via IFEO `FilterFullPath`, and verifies `0` leaked packets with `pktmon`.
+> **English Summary:** App-scoped WireGuard and AmneziaWG kill switch (`Variant B`, v2.4.1) for Windows 10/11. Pins AI apps, CLIs, MCP runtimes, and your chosen AI browser strictly to the VPN tunnel without setting a global outbound block, prevents accidental launches of local-only browsers via IFEO `FilterFullPath`, and verifies `0` leaked packets with `pktmon`.
 
-# Windows AI 代理与 VPN 出口隔离工具包 (`Variant B` · v2.4)
+# Windows AI 代理与 VPN 出口隔离工具包 (`Variant B` · v2.4.1)
 
 <p align="center">
   <a href="README.md">🇺🇸 English</a> &nbsp;|&nbsp;
@@ -12,13 +12,19 @@
   <img src="https://img.shields.io/badge/Platform-Windows%2010%20%2F%2011-0078D6?style=flat-square&logo=windows" alt="Windows 10/11" />
   <img src="https://img.shields.io/badge/PowerShell-5.1%2B-5391FE?style=flat-square&logo=powershell" alt="PowerShell 5.1+" />
   <img src="https://img.shields.io/badge/Tunnel-AmneziaWG%20%7C%20WireGuard-88171A?style=flat-square" alt="AmneziaWG and WireGuard" />
-  <img src="https://img.shields.io/badge/Release-v2.4-2EA043?style=flat-square" alt="Release v2.4" />
+  <img src="https://img.shields.io/badge/Release-v2.4.1-2EA043?style=flat-square" alt="Release v2.4.1" />
   <img src="https://img.shields.io/badge/License-MIT-blue?style=flat-square" alt="MIT License" />
 </p>
 
 > **面向 Windows 10/11（含家庭版 Home）的一键应用级 Kill Switch（支持 AmneziaWG 3.x 与 WireGuard）。** 将 AI 客户端（Claude、ChatGPT/Codex、Gemini/Antigravity、OpenCode、Grok、Perplexity Comet）、MCP 工具链及指定 AI 浏览器严格锁定在隧道 IP 内（内置 `pktmon` 抓包证明 `0` 泄漏），在 VPN 开启时通过 Windows IFEO（`FilterFullPath`）阻止误开本地直连浏览器，彻底堵住 IPv6 / WebRTC / DNS / S0 待机唤醒 / 杀毒软件 HTTPS 劫持泄漏，并且**绝不会导致 Windows DNS、NLA 或 Wi-Fi 断网变砖**。
 
 ---
+
+## v2.4.1 新特性（MCP 连接器零痕迹卫生）
+
+- **Machine PATH 清理：** `apply-os-hygiene.ps1 -StripVpnFromPath`（`-All` 默认开启）以 `REG_EXPAND_SZ` 从 Machine PATH 去掉 `AmneziaWG` / `WireGuard` 目录，备份未展开的原值，并广播 `WM_SETTINGCHANGE`。MSI 升级后需再跑一次。在 `.cmd` 里改 `PATH` 再 `start claude:` **不会**净化 MSIX `Claude.exe`。
+- **中性 MCP 启动器：** [`scripts/scrapers/net_route_cfg.example.py`](scripts/scrapers/net_route_cfg.example.py)、[`cloak-runner.example.py`](scripts/scrapers/cloak-runner.example.py)、[`scrapling-runner.example.py`](scripts/scrapers/scrapling-runner.example.py)（Scrapling 0.5.1+ `serve()` 修复、会话字段脱敏、子进程 `PATH` 清理）。已移除文件名含 `proxy` 的旧示例。
+- **指南：** [docs/MCP-CONNECTOR-HYGIENE-EN.md](docs/MCP-CONNECTOR-HYGIENE-EN.md)（[RU](docs/MCP-CONNECTOR-HYGIENE-RU.md)）—— MSIX 伪修复陷阱、三层有效做法、西里尔 PATH 联接、MCP 日志轮转。
 
 ## v2.4 新特性（Zero-Brick Resilience）
 
@@ -83,6 +89,7 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\scripts\install.ps1 `
 
 # 第 3 步：应用 Windows 10/11 系统防泄漏配置
 # -All 现在默认把物理 Wi-Fi DNS 留在 DHCP。
+# -All 同时运行 -StripVpnFromPath（从 Machine PATH 去掉 AmneziaWG/WireGuard 目录）。
 # 仅在你明确需要且 ISP 允许向 1.1.1.1 发送 UDP/53 时才加 -SetDnsCloudflare。
 # 注意：Windows GeoId（美国 244）与 Chrome countryid_at_install（美国 21843）编码不同！
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File "C:\ProgramData\VPN-Guard\apply-os-hygiene.ps1" `
@@ -103,6 +110,9 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File "C:\ProgramData\VPN-Guar
 
 ### Windows IPv6 泄漏 VPN 怎么修且不破坏 localhost (`::1`)？
 切勿在注册表设置全局 `DisabledComponents = 0xFF`，否则会破坏 `::1` 与本地 MCP 服务。本工具包仅在物理 Wi-Fi/以太网卡上取消 `ms_tcpip6` 绑定、禁用 Teredo/6to4/ISATAP，并在 WFP 中对每个 AI 进程封锁 7 个 IPv6 前缀（含 `::ffff:0:0/96` 与 `64:ff9b:1::/48`），完整保留 `::1`。
+
+### 为什么 Claude Desktop 每次启动 MCP 都会把 `C:\Program Files\AmneziaWG\` 写进日志？在 `.cmd` 里改 `PATH` 再 `start claude:` 为什么没用？
+AmneziaWG / WireGuard 的 MSI 会把安装目录追加到 **Machine** `PATH`。Claude Desktop 每次拉起 MCP 都会把整个数组写入 `mcp-server-*.log`。MSIX `Claude.exe` 由 DCOM / Explorer 激活，父进程 `.cmd` 的环境会被忽略。请运行 `apply-os-hygiene.ps1 -StripVpnFromPath`（已包含在 `-All` 中），给每个 MCP 写干净的 `env` 块（必须含 `PATHEXT`、`SystemRoot`、`WINDIR`、`COMSPEC`、`USERPROFILE`），并使用 `scripts/scrapers/` 中的中性启动器。完整说明见 **[docs/MCP-CONNECTOR-HYGIENE-EN.md](docs/MCP-CONNECTOR-HYGIENE-EN.md)**（[RU](docs/MCP-CONNECTOR-HYGIENE-RU.md)）。AmneziaWG / WireGuard MSI 升级后请再跑一次 `-StripVpnFromPath`。
 
 ### Chrome 的 WebRTC 泄漏如何不用插件彻底关闭？
 通过 Chromium/Edge 官方组策略写入 `WebRtcIPHandling = disable_non_proxied_udp`（Chrome）与 `WebRtcLocalhostIpHandling = disable_non_proxied_udp`（Edge），访问 `chrome://policy` 与 `https://browserleaks.com/webrtc` 确认 `No Leak`，无需安装会增加指纹特征的第三方插件。
@@ -154,7 +164,8 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File "C:\ProgramData\VPN-Guar
 | [scripts/install.ps1](scripts/install.ps1) | 一键安装器（Step 0 还原点 + 救援快捷方式、`-DryRun`、AmneziaWG/WireGuard 自动识别、`.conf` SID ACL 锁定、对 GuardDir 副本自动写入 `PersistentKeepalive = 25`、隧道干净重装、桌面 `.lnk` 快捷方式）。`-ResetState` 开关会在 Phase 1 之前以交互式 `Y/N` 先 `Remove-AppxPackage` MSIX、再运行 `clean-claude-state.ps1 -Execute -SkipConfirmation`，避免下一次 Claude Desktop 重装遇到 HRESULT `0x80073CF6`。 |
 | [scripts/config.example.psd1](scripts/config.example.psd1) | 零机密配置模板（`AiBrowserPaths`、`LocalOnlyBrowserPaths`、`SingleBrowserMode`、`EnableLocalBrowserLaunchBlock`、`AvProduct`）。 |
 | [scripts/VPNGuard-Common.ps1](scripts/VPNGuard-Common.ps1) | 核心库：IPv4 范围/CIDR 补码数学、7 个 IPv6 前缀、通过 CIM 的 WFP 增量下发、MSIX/CLI/Comet 发现、IFEO `FilterFullPath` 管理器。 |
-| [scripts/apply-os-hygiene.ps1](scripts/apply-os-hygiene.ps1) | Windows 10/11 自动化防泄漏配置（IPv6、**`-All` 默认 DHCP Wi-Fi DNS**、可选 `-SetDnsCloudflare`、SMHNR、TZ/`GeoId`、拒绝位置访问、S0 Disconnected、Chrome/Edge 策略、手动锁定 GoogleUpdater、卫生变更前 JSON 快照）。 |
+| [scripts/apply-os-hygiene.ps1](scripts/apply-os-hygiene.ps1) | Windows 10/11 自动化防泄漏配置（IPv6、**`-All` 默认 DHCP Wi-Fi DNS**、可选 `-SetDnsCloudflare`、**`-StripVpnFromPath`（`-All` 默认开启）**、SMHNR、TZ/`GeoId`、拒绝位置访问、S0 Disconnected、Chrome/Edge 策略、手动锁定 GoogleUpdater、卫生变更前 JSON 快照）。 |
+| [docs/MCP-CONNECTOR-HYGIENE-EN.md](docs/MCP-CONNECTOR-HYGIENE-EN.md) · [RU](docs/MCP-CONNECTOR-HYGIENE-RU.md) | MCP / 连接器零痕迹卫生：Machine PATH 清理、MSIX 伪修复陷阱、每 MCP 干净 `env`、西里尔 PATH 联接、MCP 日志轮转。 |
 | [scripts/vpn-toggle.ps1](scripts/vpn-toggle.ps1) | 安全的 `On` / `Off` / `BackupPIA` 处理器，支持过期握手自动重启、IFEO 生命周期管理、故障时保留 Wi-Fi。 |
 | [scripts/vpn-watchdog.ps1](scripts/vpn-watchdog.ps1) | 智能 S0/启动守护进程，含防抖动 Circuit-Breaker 和 `SleepKill`（`PT0S`）。 |
 | [scripts/test-zero-leak-pktmon.ps1](scripts/test-zero-leak-pktmon.ps1) | 数据包级 `pktmon` 零泄漏证明 + 正向 Wi-Fi 对照（JSON 结果）。 |
@@ -168,7 +179,9 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File "C:\ProgramData\VPN-Guar
 | [scripts/firewall-policy.ps1](scripts/firewall-policy.ps1) | WFP 执行器，支持 `ProbeSyntax`、`LockTunnel`、`LockSetupPIA`、`AllowBackupPIA`、`Status`、`Remove`——由 `install.ps1` 第 7 阶段和计划任务守护进程调用。 |
 | [scripts/register-tasks.ps1](scripts/register-tasks.ps1) | 通过 XML 注册三个计划任务（`VPN-Guard-Watchdog-Boot`、`-Watchdog`、`-SleepKill`），主体 `S-1-5-18`（SYSTEM），完整触发器覆盖（Kernel-Power 42/506/507、Power-Troubleshooter 1、NetworkProfile 10000、Boot+Logon）。 |
 | [scripts/ai-guard.ps1](scripts/ai-guard.ps1) | `SleepKill` 动作——由 Kernel-Power 42/506 触发器调用，用于在系统休眠时关闭 AI 应用。 |
-| [scripts/scrapers/](scripts/scrapers/) | `cloakbrowser` / `Scrapling` 的 fail-closed 二级代理包装模板。 |
+| [scripts/scrapers/net_route_cfg.example.py](scripts/scrapers/net_route_cfg.example.py) | 中性 `NET_ROUTE_URL` 加载器、`sanitize_child_path()`、fail-closed TCP 检查。 |
+| [scripts/scrapers/cloak-runner.example.py](scripts/scrapers/cloak-runner.example.py) | 中性 cloakbrowser-mcp 启动器（Chromium 隔离参数、锁文件清理、`--self-test`）。 |
+| [scripts/scrapers/scrapling-runner.example.py](scripts/scrapers/scrapling-runner.example.py) | 中性 Scrapling MCP 启动器（0.5.1+ `serve()` 修复、`_redact_obj`、构造器/工具补丁）。 |
 
 ---
 

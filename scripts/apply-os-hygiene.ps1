@@ -13,6 +13,10 @@
 #   - DisableStandbyNetwork : Disables Modern Standby S0 network (SUB_NONE CONNECTIVITYINSTANDBY=0) & Fast Startup
 #   - ConfigureChromePolicies: Sets Chrome DnsOverHttpsMode=off & WebRtcIPHandling=disable_non_proxied_udp
 #   - ConfigureEdgePolicies  : Sets Edge DnsOverHttpsMode=off & WebRtcLocalhostIpHandling=disable_non_proxied_udp
+#   - StripVpnFromPath       : REG_EXPAND_SZ-safe Machine PATH strip of AmneziaWG/WireGuard folders
+#     (MSI wireguard.wxs Part=last re-appends them; re-run after client upgrades). Safe for VPN-Guard:
+#     scripts use absolute $script:TunnelGui / $script:TunnelCli, the tunnel service ImagePath is a
+#     full quoted path, and wintun.dll lives in the application folder (SafeDllSearchMode).
 #
 # Common Timezone / GeoId presets:
 #   US East (NY/FL/MIA): -Timezone "Eastern Standard Time"  -GeoId 244
@@ -25,6 +29,7 @@
 #
 # Usage (Run PowerShell as Administrator):
 #   powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\scripts\apply-os-hygiene.ps1 -All -Timezone "Eastern Standard Time" -GeoId 244 -DryRun
+#   powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\scripts\apply-os-hygiene.ps1 -StripVpnFromPath -DryRun
 
 param(
     [switch]$All,
@@ -37,6 +42,7 @@ param(
     [switch]$ConfigureEdgePolicies,
     [switch]$DisableBrowserAutostart,
     [switch]$UseDhcpWifiDns,
+    [switch]$StripVpnFromPath,
     [string]$Timezone = '',
     [int]$GeoId = 0,
     [switch]$DryRun
@@ -124,6 +130,7 @@ if ($All) {
     $ConfigureChromePolicies = $true
     $ConfigureEdgePolicies = $true
     $DisableBrowserAutostart = $true
+    $StripVpnFromPath = $true
 }
 
 function Step-Log {
@@ -417,6 +424,127 @@ if ($DisableBrowserAutostart) {
             Set-Service -Name $svc.Name -StartupType Manual -ErrorAction SilentlyContinue
         }
     }
+}
+
+# 9. Strip AmneziaWG/WireGuard folders from Machine PATH (MCP / Electron leak vector).
+# CRITICAL: read/write Path as REG_EXPAND_SZ with DoNotExpandEnvironmentNames so %SystemRoot%
+# is never rewritten as an expanded REG_SZ.
+function Get-MachinePathUnexpanded {
+    $key = $null
+    try {
+        $key = [Microsoft.Win32.Registry]::LocalMachine.OpenSubKey('SYSTEM\CurrentControlSet\Control\Session Manager\Environment', $false)
+        if ($null -eq $key) { return '' }
+        return [string]$key.GetValue('Path', '', 'DoNotExpandEnvironmentNames')
+    } finally {
+        if ($null -ne $key) { $key.Close() }
+    }
+}
+
+function Set-MachinePathUnexpanded {
+    param([Parameter(Mandatory = $true)][string]$Value)
+    $key = $null
+    try {
+        $key = [Microsoft.Win32.Registry]::LocalMachine.OpenSubKey('SYSTEM\CurrentControlSet\Control\Session Manager\Environment', $true)
+        if ($null -eq $key) {
+            throw 'Unable to open HKLM Environment key for write.'
+        }
+        $key.SetValue('Path', $Value, [Microsoft.Win32.RegistryValueKind]::ExpandString)
+    } finally {
+        if ($null -ne $key) { $key.Close() }
+    }
+}
+
+function Convert-PathStripVendorClients {
+    param([string]$RawPath)
+    $seen = [System.Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
+    $kept = New-Object System.Collections.Generic.List[string]
+    $removed = 0
+    $dupes = 0
+    foreach ($part in ($RawPath -split ';')) {
+        $trim = $part.Trim()
+        if ([string]::IsNullOrWhiteSpace($trim)) { continue }
+        if ($trim -match '(?i)\\(AmneziaWG|WireGuard)\\?$') {
+            $removed++
+            continue
+        }
+        if (-not $seen.Add($trim)) {
+            $dupes++
+            continue
+        }
+        $kept.Add($trim) | Out-Null
+    }
+    $joined = ($kept -join ';')
+    return [pscustomobject]@{
+        Path = $joined
+        Removed = [int]$removed
+        Dupes = [int]$dupes
+        Changed = [bool](($joined -cne $RawPath) -or ($removed -gt 0))
+    }
+}
+
+function Send-EnvironmentChangeBroadcast {
+    try {
+        if (-not ('VpnGuard.NativeEnvBroadcast' -as [type])) {
+            $pinvoke = '[DllImport("user32.dll", CharSet = CharSet.Unicode, SetLastError = true)]' + [char]10 + 'public static extern IntPtr SendMessageTimeoutW(IntPtr hWnd, uint Msg, IntPtr wParam, string lParam, uint fuFlags, uint uTimeout, out IntPtr lpdwResult);'
+            Add-Type -Namespace VpnGuard -Name NativeEnvBroadcast -MemberDefinition $pinvoke
+        }
+        $ignored = [IntPtr]::Zero
+        $hwndBroadcast = [IntPtr]0xffff
+        [void][VpnGuard.NativeEnvBroadcast]::SendMessageTimeoutW(
+            $hwndBroadcast,
+            [uint32]0x001A,
+            [IntPtr]::Zero,
+            'Environment',
+            [uint32]0x0002,
+            [uint32]3000,
+            [ref]$ignored
+        )
+        Step-Log 'PATH' 'Broadcast WM_SETTINGCHANGE Environment (3000ms timeout, non-fatal on failure)'
+    } catch {
+        Write-Warning ('PATH: WM_SETTINGCHANGE broadcast failed (non-fatal): ' + $_.Exception.Message)
+    }
+}
+
+function Invoke-StripVpnFromPath {
+    $upgradeNote = 'AmneziaWG/WireGuard MSI upgrades (wireguard.wxs Part=last) re-append PATH; re-run -StripVpnFromPath after client upgrades. Fully quit/restart Electron/MSIX apps (Claude Desktop) to inherit the clean Machine PATH. A .cmd wrapper that sets PATH then start claude: does NOT sanitize MSIX Claude.exe (DCOM/explorer activation ignores the parent env).'
+    $raw = ''
+    try {
+        $raw = Get-MachinePathUnexpanded
+    } catch {
+        Write-Warning ('PATH: failed to read unexpanded Machine PATH: ' + $_.Exception.Message)
+        return
+    }
+    $result = Convert-PathStripVendorClients -RawPath $raw
+    if (-not $result.Changed) {
+        Step-Log 'PATH' ('Machine PATH already free of AmneziaWG/WireGuard folders (no write). ' + $upgradeNote)
+        return
+    }
+    if ([string]::IsNullOrWhiteSpace([string]$result.Path)) {
+        Write-Warning 'PATH: refuse to write an empty Machine PATH (fail-closed).'
+        return
+    }
+    $msg = 'StripVpnFromPath: remove ' + $result.Removed + ' AmneziaWG/WireGuard folder(s) from Machine PATH'
+    if ($result.Dupes -gt 0) {
+        $msg = $msg + ', drop ' + $result.Dupes + ' case-insensitive duplicate(s)'
+    }
+    $msg = $msg + ' (REG_EXPAND_SZ / unexpanded %SystemRoot% preserved). ' + $upgradeNote
+    Step-Log 'PATH' $msg
+    if ($DryRun) { return }
+    $backupRoot = 'C:\ProgramData\VPN-Guard\backups'
+    $stamp = Get-Date -Format 'yyyyMMdd-HHmmss'
+    $backupPath = Join-Path $backupRoot ('pre-path-strip-' + $stamp + '.txt')
+    if (-not (Test-Path -LiteralPath $backupRoot)) {
+        New-Item -ItemType Directory -Path $backupRoot -Force | Out-Null
+    }
+    $utf8 = New-Object System.Text.UTF8Encoding $false
+    [System.IO.File]::WriteAllText($backupPath, $raw, $utf8)
+    Step-Log 'PATH' ('Backup unexpanded Machine PATH -> ' + $backupPath)
+    Set-MachinePathUnexpanded -Value $result.Path
+    Send-EnvironmentChangeBroadcast
+}
+
+if ($StripVpnFromPath) {
+    Invoke-StripVpnFromPath
 }
 
 Write-Output $(if ($DryRun) { 'OS_HYGIENE_DRY_RUN_OK' } else { 'OS_HYGIENE_APPLIED_OK (restart Chrome/Edge so new policies take effect)' })

@@ -1,4 +1,4 @@
-# Windows AI Proxy & VPN Egress Isolation Kit (`Variant B` · v2.4)
+# Windows AI Proxy & VPN Egress Isolation Kit (`Variant B` · v2.4.1)
 
 <p align="center">
   <strong>🇺🇸 English</strong> &nbsp;|&nbsp;
@@ -10,13 +10,19 @@
   <img src="https://img.shields.io/badge/Platform-Windows%2010%20%2F%2011-0078D6?style=flat-square&logo=windows" alt="Windows 10/11" />
   <img src="https://img.shields.io/badge/PowerShell-5.1%2B-5391FE?style=flat-square&logo=powershell" alt="PowerShell 5.1+" />
   <img src="https://img.shields.io/badge/Tunnel-AmneziaWG%20%7C%20WireGuard-88171A?style=flat-square" alt="AmneziaWG and WireGuard" />
-  <img src="https://img.shields.io/badge/Release-v2.4-2EA043?style=flat-square" alt="Release v2.4" />
+  <img src="https://img.shields.io/badge/Release-v2.4.1-2EA043?style=flat-square" alt="Release v2.4.1" />
   <img src="https://img.shields.io/badge/License-MIT-blue?style=flat-square" alt="MIT License" />
 </p>
 
 > **A turnkey, non-bricking App-Scoped Kill Switch for Windows 10/11 workstations running WireGuard or AmneziaWG.** Pins AI desktop apps, CLIs, MCP runtimes, and your chosen AI browser strictly to the VPN tunnel (`0` leaked packets proven via `pktmon`), prevents accidental launches of local-only browsers while VPN is ON via Windows IFEO (`FilterFullPath`), fixes IPv6 / WebRTC / DNS / Modern Standby S0 leaks, and **never breaks Windows DNS, NLA, or Wi-Fi** when the tunnel drops.
 
 ---
+
+## What's New in v2.4.1 (MCP Connector Zero-Trace Hygiene)
+
+- **Machine PATH strip:** `apply-os-hygiene.ps1 -StripVpnFromPath` (on by default under `-All`) removes `AmneziaWG` / `WireGuard` folders from Machine PATH as `REG_EXPAND_SZ`, backups the unexpanded value, and broadcasts `WM_SETTINGCHANGE`. Re-run after MSI upgrades. A `.cmd` wrapper that sets `PATH` and then `start claude:` does **not** sanitize MSIX `Claude.exe`.
+- **Neutral MCP runners:** [`scripts/scrapers/net_route_cfg.example.py`](scripts/scrapers/net_route_cfg.example.py), [`cloak-runner.example.py`](scripts/scrapers/cloak-runner.example.py), [`scrapling-runner.example.py`](scripts/scrapers/scrapling-runner.example.py) (Scrapling 0.5.1+ `serve()` fix, session-field redaction, child `PATH` sanitizer). Legacy `*-proxy-*` example filenames removed.
+- **Guide:** [docs/MCP-CONNECTOR-HYGIENE-EN.md](docs/MCP-CONNECTOR-HYGIENE-EN.md) ([RU](docs/MCP-CONNECTOR-HYGIENE-RU.md)) — MSIX fake-fix trap, three working layers, Cyrillic PATH junctions, MCP log rotation.
 
 ## What's New in v2.4 (Zero-Brick Resilience)
 
@@ -94,6 +100,7 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\scripts\install.ps1 `
 
 # Step 3. Apply Windows 10/11 OS hygiene
 # DHCP physical Wi-Fi DNS is now the safe default under -All.
+# -All also runs -StripVpnFromPath (Machine PATH strip of AmneziaWG/WireGuard folders).
 # Pass -SetDnsCloudflare only if you explicitly want 1.1.1.1 and your ISP allows UDP/53 to it.
 # Note: Windows GeoId (244 for US) is NOT Chrome's countryid_at_install (21843 for US)!
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File "C:\ProgramData\VPN-Guard\apply-os-hygiene.ps1" `
@@ -139,6 +146,9 @@ Run `powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\scripts\clean-cla
 ### I want a clean reinstall in one command — can `install.ps1` wipe state and reinstall for me?
 Yes — add `-ResetState` to `install.ps1`. It runs `clean-claude-state.ps1 -Execute -SkipConfirmation` BEFORE Phase 1 of the installer, with an interactive `Y/N` prompt to `Remove-AppxPackage` the Claude MSIX FIRST (that step is what avoids the half-dead state that breaks the next MSIX install with HRESULT `0x80073CF6`; claudeissues `#56949`, `#66635`, `#73505`, `#87314`). `-DryRun` previews the full plan without touching anything. No other cleanup flags are passed through — use `clean-claude-state.ps1` directly if you need `-IncludeCredentials`, `-IncludeProjectClaudeDirs`, or `-CleanTimeMcp`. See the "Integration with install.ps1 -ResetState" section in [docs/CLIENT-STATE-CLEANUP.md](docs/CLIENT-STATE-CLEANUP.md).
 
+### Why does Claude Desktop log `C:\Program Files\AmneziaWG\` on every MCP launch, and why does a `.cmd` that sets `PATH` then `start claude:` not fix it?
+The AmneziaWG / WireGuard MSI appends its folder to **Machine** `PATH`. Claude Desktop dumps that array into `mcp-server-*.log` on every server start. MSIX `Claude.exe` is activated by DCOM / Explorer, so a parent `.cmd` environment is ignored. Run `apply-os-hygiene.ps1 -StripVpnFromPath` (included in `-All`), put a clean `env` block (with `PATHEXT`, `SystemRoot`, `WINDIR`, `COMSPEC`, `USERPROFILE`) on each MCP server, and use the neutral runners in `scripts/scrapers/`. Full write-up: **[docs/MCP-CONNECTOR-HYGIENE-EN.md](docs/MCP-CONNECTOR-HYGIENE-EN.md)** ([RU](docs/MCP-CONNECTOR-HYGIENE-RU.md)). Re-run `-StripVpnFromPath` after AmneziaWG / WireGuard MSI upgrades.
+
 ### How do I verify my tunnel is actually up and the exit IP is still the US one — BEFORE I click Claude, not three minutes later when the watchdog runs?
 Run `powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\scripts\pre-launch-ip-guard.ps1`. It dot-sources `VPNGuard-Common.ps1`, calls `Get-CfTrace` with `--interface` bound to `$script:TunnelIp` (so a down tunnel cannot fall back to the physical NIC), classifies the Cloudflare trace into one verdict (`PASS_STATIC_EXIT` / `PASS_LOC_EXIT` / `WARN_FALLBACK_EXIT_IP` / `FAIL_FALLBACK_EXIT_IP_DRIFT` / `FAIL_BLOCKED_ORIGIN` / `FAIL_UNBOUND` / `FAIL_UNREACHABLE`), and exits `0` on pass / warn, `2` on IP drift (tunnel up but exit wrong), `3` on tunnel down. Read-only, non-Admin, no `Set-*`/`Add-*` calls — just one JSON report + one log line under `%ProgramData%\VPN-Guard\`. Use `-Mode Warn` to log the drift without blocking, or `-Mode Report` for a silent probe. Closes the race window between a tunnel drop and the next `vpn-watchdog.ps1` cycle (~3 min) — the watchdog remains the periodic sweep; this is the gate BEFORE the first byte.
 
@@ -174,7 +184,8 @@ Yes — as an optional **Variant A** recipe alongside the default host-level **V
 | [scripts/install.ps1](scripts/install.ps1) | Turnkey installer (Step 0 restore point + rescue shortcut, `-DryRun`, AmneziaWG/WireGuard auto-detect, `.conf` SID ACL lock, auto `PersistentKeepalive = 25` on the GuardDir copy, clean tunnel re-install, Desktop `.lnk` shortcuts). `-ResetState` wipes prior Claude state via `clean-claude-state.ps1 -Execute -SkipConfirmation` first, with `Y/N` prompt to `Remove-AppxPackage` the MSIX before the wipe (avoids HRESULT `0x80073CF6`). |
 | [scripts/config.example.psd1](scripts/config.example.psd1) | Zero-secret configuration template (`AiBrowserPaths`, `LocalOnlyBrowserPaths`, `SingleBrowserMode`, `EnableLocalBrowserLaunchBlock`, `AvProduct`). |
 | [scripts/VPNGuard-Common.ps1](scripts/VPNGuard-Common.ps1) | Core library: IPv4 range/CIDR complement math, 7 IPv6 prefixes, incremental CIM WFP apply, MSIX/CLI/Comet discovery, IFEO `FilterFullPath` manager. |
-| [scripts/apply-os-hygiene.ps1](scripts/apply-os-hygiene.ps1) | Automated Windows 10/11 hygiene (IPv6, **DHCP Wi-Fi DNS default under `-All`**, opt-in `-SetDnsCloudflare`, SMHNR, TZ/`GeoId`, Location Deny, S0 Disconnected, Chrome/Edge policies, GoogleUpdater manual lock, pre-hygiene JSON snapshot). |
+| [scripts/apply-os-hygiene.ps1](scripts/apply-os-hygiene.ps1) | Automated Windows 10/11 hygiene (IPv6, **DHCP Wi-Fi DNS default under `-All`**, opt-in `-SetDnsCloudflare`, **`-StripVpnFromPath` (on under `-All`)**, SMHNR, TZ/`GeoId`, Location Deny, S0 Disconnected, Chrome/Edge policies, GoogleUpdater manual lock, pre-hygiene JSON snapshot). |
+| [docs/MCP-CONNECTOR-HYGIENE-EN.md](docs/MCP-CONNECTOR-HYGIENE-EN.md) · [RU](docs/MCP-CONNECTOR-HYGIENE-RU.md) | MCP / connector zero-trace hygiene: Machine PATH strip, MSIX fake-fix trap, clean per-MCP `env`, Cyrillic PATH junctions, MCP log rotation. |
 | [scripts/vpn-toggle.ps1](scripts/vpn-toggle.ps1) | Safe `On` / `Off` / `BackupPIA` handler with stale-handshake auto-restart, IFEO lifecycle, and Wi-Fi preservation on failure. |
 | [scripts/vpn-watchdog.ps1](scripts/vpn-watchdog.ps1) | Smart S0/boot watchdog with anti-flapping Circuit-Breaker and `SleepKill` (`PT0S`). |
 | [scripts/test-zero-leak-pktmon.ps1](scripts/test-zero-leak-pktmon.ps1) | Packet-level `pktmon` zero-leak proof + positive Wi-Fi control (JSON verdict). |
@@ -189,7 +200,9 @@ Yes — as an optional **Variant A** recipe alongside the default host-level **V
 | [scripts/firewall-policy.ps1](scripts/firewall-policy.ps1) | WFP executor for `ProbeSyntax`, `LockTunnel`, `LockSetupPIA`, `AllowBackupPIA`, `Status`, `Remove` — called by `install.ps1` phase 7 and by the scheduled watchdog. |
 | [scripts/register-tasks.ps1](scripts/register-tasks.ps1) | Registers the three Scheduled Tasks via XML (`VPN-Guard-Watchdog-Boot`, `-Watchdog`, `-SleepKill`), principal `S-1-5-18` (SYSTEM), full trigger coverage (Kernel-Power 42/506/507, Power-Troubleshooter 1, NetworkProfile 10000, Boot+Logon). |
 | [scripts/ai-guard.ps1](scripts/ai-guard.ps1) | `SleepKill` action — called by the Kernel-Power 42/506 trigger to close AI apps on sleep. |
-| [scripts/scrapers/](scripts/scrapers/) | Fail-closed secondary proxy wrapper templates for `cloakbrowser` / `Scrapling`. |
+| [scripts/scrapers/net_route_cfg.example.py](scripts/scrapers/net_route_cfg.example.py) | Neutral `NET_ROUTE_URL` loader, `sanitize_child_path()`, fail-closed TCP check. |
+| [scripts/scrapers/cloak-runner.example.py](scripts/scrapers/cloak-runner.example.py) | Neutral cloakbrowser-mcp runner (Chromium isolation flags, lock cleanup, `--self-test`). |
+| [scripts/scrapers/scrapling-runner.example.py](scripts/scrapers/scrapling-runner.example.py) | Neutral Scrapling MCP runner (0.5.1+ `serve()` fix, `_redact_obj`, constructor/tool patches). |
 
 ---
 

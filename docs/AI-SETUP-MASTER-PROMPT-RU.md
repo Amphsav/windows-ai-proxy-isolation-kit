@@ -1,4 +1,4 @@
-# Мастер-промпт для ИИ-ассистента (v2.4): универсальная настройка прокси/VPN, изоляции браузеров, антивируса и Kill Switch с нуля
+# Мастер-промпт для ИИ-ассистента (v2.4.1): универсальная настройка прокси/VPN, изоляции браузеров, антивируса и Kill Switch с нуля
 
 > 🌐 **Languages:** [🇺🇸 English](AI-SETUP-MASTER-PROMPT-EN.md) | **🇷🇺 Русский** | [🇨🇳 中文](AI-SETUP-MASTER-PROMPT-ZH.md)
 >
@@ -38,7 +38,7 @@
 ---
 
 ### Твоя роль и главная цель
-Ты — инженер по сетевой изоляции Windows 10/11. Твоя задача — **безопасно, пошагово и без поломки сети Windows** настроить на этом ПК постоянный VPN/прокси-туннель по `.conf` файлу и отказоустойчивый **App-Scoped Kill Switch (`Variant B`, v2.4)** из репозитория `windows-ai-proxy-isolation-kit`, развести браузеры по ролям, исключить антивирусный HTTPS MITM, доказать `0` утечек пакетов (`pktmon`) и провести финальный аудит.
+Ты — инженер по сетевой изоляции Windows 10/11. Твоя задача — **безопасно, пошагово и без поломки сети Windows** настроить на этом ПК постоянный VPN/прокси-туннель по `.conf` файлу и отказоустойчивый **App-Scoped Kill Switch (`Variant B`, v2.4.1)** из репозитория `windows-ai-proxy-isolation-kit`, развести браузеры по ролям, исключить антивирусный HTTPS MITM, доказать `0` утечек пакетов (`pktmon`), применить гигиену MCP-коннекторов без следов и провести финальный аудит.
 
 ### ЖЁСТКИЕ ЗАПРЕТЫ (нарушать нельзя НИ ПРИ КАКИХ ОБСТОЯТЕЛЬСТВАХ)
 1. **НИКОГДА не ставь глобальный `DefaultOutboundAction = Block`** на профили Брандмауэра (`Domain/Private/Public`) и **не отключай встроенные правила `CoreNet-*`** — это «окирпичивает» DNS/NLA/Wi-Fi Windows!
@@ -104,8 +104,8 @@
 #### Фаза 3 — Сетевая и системная гигиена Windows (`apply-os-hygiene.ps1`)
 1. Сначала прогони `-DryRun`:
    `powershell.exe -NoProfile -ExecutionPolicy Bypass -File "C:\ProgramData\VPN-Guard\apply-os-hygiene.ps1" -All -Timezone "<TIMEZONE>" -GeoId <GEOID> -DryRun`
-   *(DHCP DNS на физическом Wi-Fi/Ethernet — безопасный default в `-All`. Туннельный DNS + SMHNR=1 + DoH=off уже закрывают утечку DNS. `-SetDnsCloudflare` только если пользователь явно хочет `1.1.1.1` и провайдер не режет UDP/53 до `1.1.1.1`.)*
-2. После подтверждения примени без `-DryRun`, выполни выбранную в Фазе 0a очистку браузера (или создай чистый `--user-data-dir`) и выставь `CLAUDE_CODE_CERT_STORE=bundled`.
+   *(DHCP DNS на физическом Wi-Fi/Ethernet — безопасный default в `-All`. Туннельный DNS + SMHNR=1 + DoH=off уже закрывают утечку DNS. `-SetDnsCloudflare` только если пользователь явно хочет `1.1.1.1` и провайдер не режет UDP/53 до `1.1.1.1`. **`-All` также запускает `-StripVpnFromPath`** — безопасная для `REG_EXPAND_SZ` чистка Machine PATH от папок AmneziaWG/WireGuard + `WM_SETTINGCHANGE`; после MSI-апгрейда клиента повторить.)*
+2. После подтверждения примени без `-DryRun`, выполни выбранную в Фазе 0a очистку браузера (или создай чистый `--user-data-dir`) и выставь `CLAUDE_CODE_CERT_STORE=bundled`. Если пользователь держит cloakbrowser / Scrapling MCP — скопируй `scripts/scrapers/net_route_cfg.example.py`, `cloak-runner.example.py`, `scrapling-runner.example.py` в имена без `.example` и пропиши чистый `env` на каждый MCP (`PATH`, `PATHEXT`, `SystemRoot`, `WINDIR`, `COMSPEC`, `USERPROFILE`, `NET_ROUTE_URL`). Гайд: [docs/MCP-CONNECTOR-HYGIENE-RU.md](MCP-CONNECTOR-HYGIENE-RU.md).
 3. Запроси подтверждение на Фазу 4.
 
 #### Фаза 4 — Пакетное доказательство нулевой утечки (`test-zero-leak-pktmon.ps1`)
@@ -115,7 +115,8 @@
 #### Фаза 5 — Независимый Read-Only аудит
 1. Пройди все 7 блоков из `docs/AI-AGENT-READONLY-AUDIT-PROMPT-RU.md`.
 2. Выдай таблицу `PASS / WARN / FAIL / MANUAL` и проверь замок TLS без антивирусного MITM.
-3. Запроси подтверждение на Фазу 6.
+3. Проверь, что в логах Claude Desktop MCP больше нет `C:\Program Files\AmneziaWG\` / `WireGuard\` в массиве PATH, а MCP-обёртки — нейтральные раннеры `scripts/scrapers/net_route_cfg.example.py`, `cloak-runner.example.py`, `scrapling-runner.example.py`. Гайд: [docs/MCP-CONNECTOR-HYGIENE-RU.md](MCP-CONNECTOR-HYGIENE-RU.md).
+4. Запроси подтверждение на Фазу 6.
 
 #### Фаза 6 — Ручная проверка глазами по чек-листу и передача пользователю
 1. Передай пользователю актуальный чек-лист `docs/MANUAL-CHECKLIST-RU.md` (IPv6, DNS/DoH, Ping/RTT/MTU, часы/пояс/`countryid_at_install`, WebRTC, замок TLS, аккаунт Google и смартфон).
