@@ -1,4 +1,4 @@
-# Windows AI Proxy & VPN Egress Isolation Kit (`Variant B` · v2.3)
+# Windows AI Proxy & VPN Egress Isolation Kit (`Variant B` · v2.4)
 
 <p align="center">
   <strong>🇺🇸 English</strong> &nbsp;|&nbsp;
@@ -10,11 +10,27 @@
   <img src="https://img.shields.io/badge/Platform-Windows%2010%20%2F%2011-0078D6?style=flat-square&logo=windows" alt="Windows 10/11" />
   <img src="https://img.shields.io/badge/PowerShell-5.1%2B-5391FE?style=flat-square&logo=powershell" alt="PowerShell 5.1+" />
   <img src="https://img.shields.io/badge/Tunnel-AmneziaWG%20%7C%20WireGuard-88171A?style=flat-square" alt="AmneziaWG and WireGuard" />
-  <img src="https://img.shields.io/badge/Release-v2.3-2EA043?style=flat-square" alt="Release v2.3" />
+  <img src="https://img.shields.io/badge/Release-v2.4-2EA043?style=flat-square" alt="Release v2.4" />
   <img src="https://img.shields.io/badge/License-MIT-blue?style=flat-square" alt="MIT License" />
 </p>
 
 > **A turnkey, non-bricking App-Scoped Kill Switch for Windows 10/11 workstations running WireGuard or AmneziaWG.** Pins AI desktop apps, CLIs, MCP runtimes, and your chosen AI browser strictly to the VPN tunnel (`0` leaked packets proven via `pktmon`), prevents accidental launches of local-only browsers while VPN is ON via Windows IFEO (`FilterFullPath`), fixes IPv6 / WebRTC / DNS / Modern Standby S0 leaks, and **never breaks Windows DNS, NLA, or Wi-Fi** when the tunnel drops.
+
+---
+
+## What's New in v2.4 (Zero-Brick Resilience)
+
+- **Kill-switch deadlock fixed:** a dead AmneziaWG/WireGuard `0.0.0.0/0` tunnel no longer blinds `NlaSvc` into an infinite “skip fail-count” loop. The watchdog stops the dead tunnel when Wi-Fi is gone, and trips the Circuit-Breaker when a physical gateway is present.
+- **DHCP Wi-Fi DNS is the safe default** under `apply-os-hygiene.ps1 -All` (pass `-SetDnsCloudflare` only if you want `1.1.1.1` and your ISP allows UDP/53 to it).
+- **Mandatory Step 0:** `install.ps1` creates a Windows System Restore Point + pre-install snapshot **before** touching the tunnel or firewall.
+- **Standalone offline rescue:** [`EMERGENCY-RESTORE-INTERNET.cmd`](EMERGENCY-RESTORE-INTERNET.cmd) (also copied to the Desktop as **EMERGENCY RESTORE INTERNET** before any WFP rule is armed). Zero dependency on `VPNGuard-Common.ps1` / `config.psd1` / mutex.
+
+## Emergency Failsafe — internet is gone?
+
+1. Double-click **EMERGENCY RESTORE INTERNET** on the Desktop (or run [`EMERGENCY-RESTORE-INTERNET.cmd`](EMERGENCY-RESTORE-INTERNET.cmd)).
+2. If the shortcut is missing, follow the 4-level ladder in **[docs/EMERGENCY-RECOVERY-GUIDE-EN.md](docs/EMERGENCY-RECOVERY-GUIDE-EN.md)** (also [Русский](docs/EMERGENCY-RECOVERY-GUIDE-RU.md)): copy-paste PowerShell, then `rstrui.exe` System Restore.
+3. Create a restore point first with [`scripts/create-restore-point.ps1`](scripts/create-restore-point.ps1) (or Win+R → `sysdm.cpl` → System Protection → Create). `install.ps1` does this as Step 0.
+4. After **VPN OFF**, Edge working while Chrome/Claude/Cursor stay locked is the kill switch (home-IP leak protection), not a broken PC.
 
 ---
 
@@ -39,7 +55,7 @@ flowchart TD
 
 ### Comparison: Global Outbound Block vs. `Variant B` (This Kit) vs. Hardware Router
 
-| Capability | Global `DefaultOutboundAction = Block` | **This Kit (`Variant B` v2.3)** | Hardware OpenWrt / GL.iNet Router |
+| Capability | Global `DefaultOutboundAction = Block` | **This Kit (`Variant B` v2.4)** | Hardware OpenWrt / GL.iNet Router |
 |---|---|---|---|
 | **When VPN drops or wakes from S0 sleep** | Frequently breaks `Dnscache` / `NlaSvc` / Wi-Fi | AI apps & AI browser stay locked (`0` leaked packets); Edge & Windows stay online | Whole LAN stops; PC OS unaffected |
 | **IPv6 leak protection** | Often misses Happy Eyeballs or breaks `::1` | 7 IPv6 prefixes per exe (`2000::/3`..`64:ff9b:1::/48`) + physical NIC `ms_tcpip6` OFF (`::1` intact) | Closed at LAN gateway |
@@ -60,10 +76,15 @@ Works with **Claude Code, Grok CLI, Codex CLI, OpenCode, Gemini CLI, Antigravity
 
 ---
 
-## Quick Start — Option 2: Manual Setup in 4 Steps (Elevated PowerShell)
+## Quick Start — Option 2: Manual Setup (Elevated PowerShell)
 
 ```powershell
-# Step 1. Dry-run validation of your .conf (makes zero system changes)
+# Step 0. Windows System Restore Point + pre-install snapshot (also runs inside install.ps1)
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\scripts\create-restore-point.ps1
+# Manual GUI: Win+R -> sysdm.cpl -> System Protection -> Configure -> Turn on -> Create
+# Keep EMERGENCY-RESTORE-INTERNET.cmd ready (Desktop shortcut is created at the start of install.ps1)
+
+# Step 1. Dry-run validation of your .conf (makes zero system changes; previews Step 0)
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\scripts\install.ps1 `
   -ConfPath "C:\path\to\your-vpn.conf" -ExpectedLoc US -TunnelName wg-ai -DryRun
 
@@ -71,7 +92,9 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\scripts\install.ps1 `
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\scripts\install.ps1 `
   -ConfPath "C:\path\to\your-vpn.conf" -ExpectedLoc US -TunnelName wg-ai
 
-# Step 3. Apply Windows 10/11 OS hygiene (add -UseDhcpWifiDns for traveling laptops/hotels/hotspots)
+# Step 3. Apply Windows 10/11 OS hygiene
+# DHCP physical Wi-Fi DNS is now the safe default under -All.
+# Pass -SetDnsCloudflare only if you explicitly want 1.1.1.1 and your ISP allows UDP/53 to it.
 # Note: Windows GeoId (244 for US) is NOT Chrome's countryid_at_install (21843 for US)!
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File "C:\ProgramData\VPN-Guard\apply-os-hygiene.ps1" `
   -All -Timezone "Eastern Standard Time" -GeoId 244
@@ -140,14 +163,18 @@ Yes — as an optional **Variant A** recipe alongside the default host-level **V
 | [docs/MANUAL-CHECKLIST-EN.md](docs/MANUAL-CHECKLIST-EN.md) · [RU](docs/MANUAL-CHECKLIST-RU.md) · [ZH](docs/MANUAL-CHECKLIST-ZH.md) | Complete plain-language human verification checklist (IPv6, DNS/DoH, Ping/RTT/MTU/JA4T, NTP/TZ/`countryid_at_install`, WebRTC, AV TLS MITM, Google Account & mobile). |
 | [docs/CHECKLIST-HUMAN-AND-AI-RU.md](docs/CHECKLIST-HUMAN-AND-AI-RU.md) | Full 4-tier technical marker audit reference (Russian). |
 | [docs/AI-AGENT-READONLY-AUDIT-PROMPT-RU.md](docs/AI-AGENT-READONLY-AUDIT-PROMPT-RU.md) | Deterministic 7-block read-only PowerShell audit prompt for fast Flash-class models. |
-| [docs/ARCHITECTURE-AND-POSTMORTEM-LESSONS-RU.md](docs/ARCHITECTURE-AND-POSTMORTEM-LESSONS-RU.md) | Postmortem of 5 fatal Windows Kill Switch anti-patterns & `Variant B` math. |
+| [docs/ARCHITECTURE-AND-POSTMORTEM-LESSONS-RU.md](docs/ARCHITECTURE-AND-POSTMORTEM-LESSONS-RU.md) | Postmortem of 6 fatal Windows Kill Switch anti-patterns & `Variant B` math. |
+| [docs/EMERGENCY-RECOVERY-GUIDE-EN.md](docs/EMERGENCY-RECOVERY-GUIDE-EN.md) · [RU](docs/EMERGENCY-RECOVERY-GUIDE-RU.md) | Plain-language 4-level failsafe if internet is gone (Desktop 1-click, copy-paste, System Restore, VPN OFF vs broken internet). |
+| [EMERGENCY-RESTORE-INTERNET.cmd](EMERGENCY-RESTORE-INTERNET.cmd) | Standalone offline 1-click internet restore (self-elevates; finds the `.ps1` next to the repo, GuardDir, or USB copy). |
+| [scripts/create-restore-point.ps1](scripts/create-restore-point.ps1) | Step 0: pre-install firewall/NIC/service snapshot + native Windows System Restore Point (bypasses the 24h throttle). |
+| [scripts/emergency-restore-internet.ps1](scripts/emergency-restore-internet.ps1) | Zero-dependency rescue script (no Common, no config.psd1, no mutex). |
 | [docs/CLAUDE-DESKTOP-ADMIN-CONFIG.md](docs/CLAUDE-DESKTOP-ADMIN-CONFIG.md) | Optional supply-chain hardening via Claude Desktop managed-config registry policies (desktop extensions, plugin marketplaces, local MCP servers). |
 | [docs/VLESS-REALITY-TRANSPORT-RECIPE.md](docs/VLESS-REALITY-TRANSPORT-RECIPE.md) | Optional DPI-resistant transport recipe (sing-box 1.14+ with VLESS+REALITY+XTLS-Vision over TCP/443) for users whose mobile ISP blocks WireGuard handshakes — the kit's watchdog, Kill Switch, and zero-leak proof work on top of sing-box the same way they do on top of AmneziaWG. |
 | [docs/CLIENT-STATE-CLEANUP.md](docs/CLIENT-STATE-CLEANUP.md) | Owner-side device-deprovisioning recipe for `clean-claude-state.ps1` — framing (device deprovisioning, NOT account rotation), 15 CFR §746.8 / OFAC note, 13 GB Hyper-V VM warning for `Claude-Data\`, MSIX reinstall trap (HRESULT `0x80073CF6`), `Move-Item` quarantine model, six usage examples, troubleshooting matrix. |
-| [scripts/install.ps1](scripts/install.ps1) | Turnkey installer (`-DryRun`, AmneziaWG/WireGuard auto-detect, `.conf` SID ACL lock, clean tunnel re-install, Desktop `.lnk` shortcuts). `-ResetState` wipes prior Claude state via `clean-claude-state.ps1 -Execute -SkipConfirmation` first, with `Y/N` prompt to `Remove-AppxPackage` the MSIX before the wipe (avoids HRESULT `0x80073CF6`). |
+| [scripts/install.ps1](scripts/install.ps1) | Turnkey installer (Step 0 restore point + rescue shortcut, `-DryRun`, AmneziaWG/WireGuard auto-detect, `.conf` SID ACL lock, auto `PersistentKeepalive = 25` on the GuardDir copy, clean tunnel re-install, Desktop `.lnk` shortcuts). `-ResetState` wipes prior Claude state via `clean-claude-state.ps1 -Execute -SkipConfirmation` first, with `Y/N` prompt to `Remove-AppxPackage` the MSIX before the wipe (avoids HRESULT `0x80073CF6`). |
 | [scripts/config.example.psd1](scripts/config.example.psd1) | Zero-secret configuration template (`AiBrowserPaths`, `LocalOnlyBrowserPaths`, `SingleBrowserMode`, `EnableLocalBrowserLaunchBlock`, `AvProduct`). |
 | [scripts/VPNGuard-Common.ps1](scripts/VPNGuard-Common.ps1) | Core library: IPv4 range/CIDR complement math, 7 IPv6 prefixes, incremental CIM WFP apply, MSIX/CLI/Comet discovery, IFEO `FilterFullPath` manager. |
-| [scripts/apply-os-hygiene.ps1](scripts/apply-os-hygiene.ps1) | Automated Windows 10/11 hygiene (IPv6, DNS/`-UseDhcpWifiDns`, SMHNR, TZ/`GeoId`, Location Deny, S0 Disconnected, Chrome/Edge policies, GoogleUpdater manual lock). |
+| [scripts/apply-os-hygiene.ps1](scripts/apply-os-hygiene.ps1) | Automated Windows 10/11 hygiene (IPv6, **DHCP Wi-Fi DNS default under `-All`**, opt-in `-SetDnsCloudflare`, SMHNR, TZ/`GeoId`, Location Deny, S0 Disconnected, Chrome/Edge policies, GoogleUpdater manual lock, pre-hygiene JSON snapshot). |
 | [scripts/vpn-toggle.ps1](scripts/vpn-toggle.ps1) | Safe `On` / `Off` / `BackupPIA` handler with stale-handshake auto-restart, IFEO lifecycle, and Wi-Fi preservation on failure. |
 | [scripts/vpn-watchdog.ps1](scripts/vpn-watchdog.ps1) | Smart S0/boot watchdog with anti-flapping Circuit-Breaker and `SleepKill` (`PT0S`). |
 | [scripts/test-zero-leak-pktmon.ps1](scripts/test-zero-leak-pktmon.ps1) | Packet-level `pktmon` zero-leak proof + positive Wi-Fi control (JSON verdict). |
@@ -157,7 +184,7 @@ Yes — as an optional **Variant A** recipe alongside the default host-level **V
 | [scripts/buttons/claude-desktop-guarded.cmd](scripts/buttons/claude-desktop-guarded.cmd) | Pre-launch guard wrapper for Claude Desktop (MSIX) — runs `pre-launch-ip-guard.ps1 -Mode Block -Quiet` and only invokes the registered `claude:` URI handler on exit `0`; fallback `shell:AppsFolder\Claude_pzs8sxrjxfjjc!App`. Installed by `install.ps1` to `%ProgramData%\VPN-Guard\`, Desktop `.lnk` named "Claude Desktop (Guarded)". |
 | [docs/PRE-LAUNCH-GUARD-WIRING.md](docs/PRE-LAUNCH-GUARD-WIRING.md) | Wiring guide for the pre-launch IP guard — two Desktop shortcuts, `VPN-Guard-PreLaunchIpGuard` Scheduled Task (Logon + NetworkProfile 10000), `vpn-watchdog.ps1` baseline refresh, troubleshooting matrix, how to disable, known limitations. |
 | [docs/HYPER-V-GATEWAY-PRESET.md](docs/HYPER-V-GATEWAY-PRESET.md) | Optional **Variant A** architectural isolation recipe — OpenWrt gateway VM (Private Virtual Switch + nftables fail-closed + VPN inside the gateway) + Windows 11 Pro Workspace Guest VM (Gen2, TPM 2.0, Private NIC only, en-US locale) running the kit's own `apply-os-hygiene.ps1` and `pre-launch-ip-guard.ps1` inside. Six phases, qemu-img conversion, troubleshooting matrix, known limits (Windows Home not supported, ~5-10% nested-virt CPU overhead). Docs only — no scripts in this preset. |
-| [scripts/rollback.ps1](scripts/rollback.ps1) | Safe emergency rollback (releases IFEO pre-mutex, closes AI apps, removes only `VPN-Guard-*` rules). |
+| [scripts/rollback.ps1](scripts/rollback.ps1) | Safe emergency rollback (releases IFEO pre-mutex, never aborts on mutex timeout, resets outbound Block, stops tunnel + `start=demand`, optional `-ResetDns`). |
 | [scripts/clean-claude-state.ps1](scripts/clean-claude-state.ps1) | Owner-side device deprovisioning: quarantines (`Move-Item`, never `Remove-Item`) local Claude Code / Desktop state on this machine — dry-run default, SHA-256 manifest, opt-in Credential Manager + `mcpServers.time` surgery, `ValidateScript` on `-QuarantineRoot`, see **[docs/CLIENT-STATE-CLEANUP.md](docs/CLIENT-STATE-CLEANUP.md)**. |
 | [scripts/firewall-policy.ps1](scripts/firewall-policy.ps1) | WFP executor for `ProbeSyntax`, `LockTunnel`, `LockSetupPIA`, `AllowBackupPIA`, `Status`, `Remove` — called by `install.ps1` phase 7 and by the scheduled watchdog. |
 | [scripts/register-tasks.ps1](scripts/register-tasks.ps1) | Registers the three Scheduled Tasks via XML (`VPN-Guard-Watchdog-Boot`, `-Watchdog`, `-SleepKill`), principal `S-1-5-18` (SYSTEM), full trigger coverage (Kernel-Power 42/506/507, Power-Troubleshooter 1, NetworkProfile 10000, Boot+Logon). |

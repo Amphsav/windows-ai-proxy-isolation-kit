@@ -63,7 +63,7 @@ function Invoke-ToggleOn {
     } catch {
         Set-ManualOffFlag
         try { Disable-LocalBrowserLaunchBlock | Out-Null } catch { }
-        try { Stop-AwgTunnelService } catch { }
+        try { Stop-AwgTunnelService -DisableStartup } catch { }
         Write-GuardLog 'vpn-toggle.log' ('ON start-failed tunnel-stopped wifi-alive err=' + $_.Exception.Message)
         Write-Output 'ON FAILED: tunnel stopped so Wi-Fi/Edge stay alive; AI+Chrome remain locked.'
         exit 1
@@ -98,7 +98,7 @@ function Invoke-ToggleOn {
     if (-not $confirmed) {
         Set-ManualOffFlag
         try { Disable-LocalBrowserLaunchBlock | Out-Null } catch { }
-        try { Stop-AwgTunnelService } catch { }
+        try { Stop-AwgTunnelService -DisableStartup } catch { }
         Write-GuardLog 'vpn-toggle.log' ('ON failed-safe ' + $lastPublic + ' expected=' + $script:ExpectedLoc + ' tunnel-stopped wifi-alive')
         Write-Output ('ON NOT CONFIRMED (' + $lastPublic + ', expected loc=' + $script:ExpectedLoc + '): tunnel stopped so Wi-Fi/Edge stay alive; AI+Chrome remain locked.')
         exit 1
@@ -125,7 +125,8 @@ function Invoke-ToggleOff {
         Invoke-LockAwgRules | Out-Null
     }
     $stopErr = ''
-    try { Stop-AwgTunnelService } catch { $stopErr = $_.Exception.Message }
+    # Enforce manual-off at SCM layer (disabled + cleared failure actions) so reboot cannot resurrect the tunnel.
+    try { Stop-AwgTunnelService -DisableStartup } catch { $stopErr = $_.Exception.Message }
     try { Stop-PiaSoft } catch { }
     Clear-DnsClientCache -ErrorAction SilentlyContinue
     Start-Sleep -Milliseconds 800
@@ -150,7 +151,7 @@ function Invoke-ToggleBackup {
     if (-not $SkipKillProcesses) {
         Stop-AiProcesses -IncludeChrome -ConfirmKill | Out-Null
     }
-    try { Stop-AwgTunnelService } catch { }
+    try { Stop-AwgTunnelService -DisableStartup } catch { }
     Start-PiaSoft
     $deadline = (Get-Date).AddSeconds(45)
     $allow = $null

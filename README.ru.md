@@ -1,6 +1,6 @@
-> **English Summary:** App-scoped WireGuard and AmneziaWG kill switch (`Variant B`, v2.3) for Windows 10/11. Pins AI apps, CLIs, MCP runtimes, and your chosen AI browser strictly to the VPN tunnel without setting a global outbound block, prevents accidental launches of local-only browsers via IFEO `FilterFullPath`, and verifies `0` leaked packets with `pktmon`.
+> **English Summary:** App-scoped WireGuard and AmneziaWG kill switch (`Variant B`, v2.4) for Windows 10/11. Pins AI apps, CLIs, MCP runtimes, and your chosen AI browser strictly to the VPN tunnel without setting a global outbound block, prevents accidental launches of local-only browsers via IFEO `FilterFullPath`, and verifies `0` leaked packets with `pktmon`.
 
-# Windows AI Proxy & VPN Egress Isolation Kit (`Variant B` · v2.3)
+# Windows AI Proxy & VPN Egress Isolation Kit (`Variant B` · v2.4)
 
 <p align="center">
   <a href="README.md">🇺🇸 English</a> &nbsp;|&nbsp;
@@ -12,7 +12,7 @@
   <img src="https://img.shields.io/badge/Platform-Windows%2010%20%2F%2011-0078D6?style=flat-square&logo=windows" alt="Windows 10/11" />
   <img src="https://img.shields.io/badge/PowerShell-5.1%2B-5391FE?style=flat-square&logo=powershell" alt="PowerShell 5.1+" />
   <img src="https://img.shields.io/badge/Tunnel-AmneziaWG%20%7C%20WireGuard-88171A?style=flat-square" alt="AmneziaWG and WireGuard" />
-  <img src="https://img.shields.io/badge/Release-v2.3-2EA043?style=flat-square" alt="Release v2.3" />
+  <img src="https://img.shields.io/badge/Release-v2.4-2EA043?style=flat-square" alt="Release v2.4" />
   <img src="https://img.shields.io/badge/License-MIT-blue?style=flat-square" alt="MIT License" />
 </p>
 
@@ -20,7 +20,19 @@
 
 ---
 
-## Что нового в `v2.3`
+## Что нового в `v2.4` (Zero-Brick Resilience)
+1. **Исправлен дедлок «интернет не работает вообще»:** мёртвый туннель AmneziaWG/WireGuard с `0.0.0.0/0` больше не ослепляет `NlaSvc`, из‑за чего сторож вечно пропускал fail-count. Теперь при отсутствии шлюза Wi-Fi мёртвый туннель останавливается, а при живом шлюзе всегда крутится Circuit-Breaker.
+2. **DHCP DNS на физическом Wi-Fi — безопасный default** у `apply-os-hygiene.ps1 -All` (`-SetDnsCloudflare` только если вы сами хотите `1.1.1.1` и провайдер не режет UDP/53).
+3. **Обязательный Шаг 0:** `install.ps1` создаёт точку восстановления Windows и снимок **до** любых правок туннеля и брандмауэра.
+4. **Офлайн-спасалка:** [`EMERGENCY-RESTORE-INTERNET.cmd`](EMERGENCY-RESTORE-INTERNET.cmd) и ярлык **EMERGENCY RESTORE INTERNET** на Рабочем столе появляются до включения WFP. Лестница из 4 уровней: [docs/EMERGENCY-RECOVERY-GUIDE-RU.md](docs/EMERGENCY-RECOVERY-GUIDE-RU.md).
+
+## Что делать, если пропал интернет?
+1. Дважды щёлкните **EMERGENCY RESTORE INTERNET** на Рабочем столе (или [`EMERGENCY-RESTORE-INTERNET.cmd`](EMERGENCY-RESTORE-INTERNET.cmd)).
+2. Если ярлыка нет — [docs/EMERGENCY-RECOVERY-GUIDE-RU.md](docs/EMERGENCY-RECOVERY-GUIDE-RU.md): копипаст PowerShell, затем `rstrui.exe`.
+3. Точку восстановления можно сделать заранее: [`scripts/create-restore-point.ps1`](scripts/create-restore-point.ps1) или Win+R → `sysdm.cpl` → «Защита системы» → «Создать».
+4. После **VPN OFF** живой Edge при «мёртвых» Chrome/Claude/Cursor — это Kill Switch (защита от утечки домашнего IP), а не сломанный ПК.
+
+## Что было в `v2.3`
 1. **Запрет ЗАПУСКА локальных браузеров (Firefox, Яндекс и др.) при включённом прокси (Windows 11 Home!):** обратимый механизм `IFEO UseFilter=1 + FilterFullPath` (маркер `VPNGuardRb=1` в 64-bit и `WOW6432Node`, с понятным окном-подсказкой) + второй слой WFP `VPN-Guard-LocalOnly`. При нажатии **`VPN OFF`**, срабатывании Circuit-Breaker или **`ROLLBACK`** (ещё до mutex!) запуск локальных браузеров мгновенно разблокируется — вечный локаут исключён.
 2. **Универсальность для любых браузеров и антивирусов:** в `config.psd1` и **Фазе 0a** мастер-промпта ИИ сам находит все браузеры (Chrome, Brave, Edge, Arc, Opera, Vivaldi, Comet, Firefox, Яндекс), спрашивает распределение ролей, поддерживает **режим одного браузера** (`SingleBrowserMode = $true` с безопасной чисткой AI-кук + `Local State` + `countryid_at_install` при 100% сохранении паролей и почт) и даёт точные шаги для любого антивируса (Kaspersky, ESET, Avast, AVG, Bitdefender, Dr.Web, Norton, AdGuard, Windows Defender).
 3. **Расширенное покрытие:** 7-й префикс IPv6 `64:ff9b:1::/48` (NAT64 RFC 8215), `Perplexity Comet` (`comet.exe`), `OpenAI.CodexPrimaryRuntime*` (сетевые бинари без лишних утилит), `private_browsing.exe` / `desktop-launcher.exe` Firefox и версионный `service_update.exe` Яндекса.
@@ -41,7 +53,7 @@ flowchart TD
 
 ### Сравнение подходов
 
-| Критерий | Глобальный `DefaultOutboundAction = Block` | **Этот комплект (`Variant B` v2.3)** | Роутер OpenWrt / GL.iNet перед ПК |
+| Критерий | Глобальный `DefaultOutboundAction = Block` | **Этот комплект (`Variant B` v2.4)** | Роутер OpenWrt / GL.iNet перед ПК |
 |---|---|---|---|
 | **При падении VPN / после сна S0** | Часто ломает DNS, NLA и Wi-Fi намертво | ИИ и Chrome заперты (`0` пакетов), Edge и Wi-Fi живы | Останавливает весь LAN, ПК цел |
 | **Защита от IPv6** | Часто ломает `::1` или забывает префиксы | 7 префиксов IPv6 на каждый exe + снятие `ms_tcpip6` с физ. NIC (`::1` жив!) | Закрыто на границе LAN |
@@ -58,9 +70,14 @@ flowchart TD
 2. Запусти своего ИИ-ассистента (Claude Code, Grok CLI, Codex, OpenCode, Gemini CLI, Antigravity, Cursor) **от имени Администратора**.
 3. Открой **[docs/AI-SETUP-MASTER-PROMPT-RU.md](docs/AI-SETUP-MASTER-PROMPT-RU.md)**, заполни 6 строк и отправь ИИ — он проведёт **Фазу 0a** (подбор ролей браузеров и антивируса) и 7 безопасных фаз с подтверждением каждого шага.
 
-### Вариант 2: Ручная установка за 4 шага (PowerShell от Администратора)
+### Вариант 2: Ручная установка (PowerShell от Администратора)
 ```powershell
-# 1. Сухая проверка .conf без изменений в ОС
+# 0. Точка восстановления Windows + снимок (install.ps1 тоже делает это сам)
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\scripts\create-restore-point.ps1
+# Вручную: Win+R -> sysdm.cpl -> Защита системы -> Настроить -> Включить -> Создать
+# Держите EMERGENCY-RESTORE-INTERNET.cmd (ярлык появляется в начале install.ps1)
+
+# 1. Сухая проверка .conf без изменений в ОС (покажет превью Шага 0)
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\scripts\install.ps1 `
   -ConfPath "C:\path\to\your-vpn.conf" -ExpectedLoc US -TunnelName wg-ai -DryRun
 
@@ -68,7 +85,9 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\scripts\install.ps1 `
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\scripts\install.ps1 `
   -ConfPath "C:\path\to\your-vpn.conf" -ExpectedLoc US -TunnelName wg-ai
 
-# 3. Системная гигиена Windows 10/11 (для ноутбука в поездках/отелях добавь -UseDhcpWifiDns)
+# 3. Системная гигиена Windows 10/11
+# DHCP DNS на физическом Wi-Fi теперь безопасный default у -All.
+# -SetDnsCloudflare только если вы сами хотите 1.1.1.1 и провайдер не режет UDP/53.
 # Важно: Windows GeoId (244 для US) НЕ равен Chrome countryid_at_install (21843 для US)!
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File "C:\ProgramData\VPN-Guard\apply-os-hygiene.ps1" `
   -All -Timezone "Eastern Standard Time" -GeoId 244
@@ -128,18 +147,22 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File "C:\ProgramData\VPN-Guar
 | [docs/MANUAL-CHECKLIST-EN.md](docs/MANUAL-CHECKLIST-EN.md) · [RU](docs/MANUAL-CHECKLIST-RU.md) · [ZH](docs/MANUAL-CHECKLIST-ZH.md) | Полный чек-лист ручной проверки обычным языком (IPv6, DNS/DoH, Ping/RTT/MTU/JA4T, NTP/TZ/`countryid_at_install`, WebRTC, AV TLS MITM, Google-аккаунт и мобильная сеть). |
 | [docs/CHECKLIST-HUMAN-AND-AI-RU.md](docs/CHECKLIST-HUMAN-AND-AI-RU.md) | Полный 4-уровневый технический справочник аудита маркеров (русский). |
 | [docs/AI-AGENT-READONLY-AUDIT-PROMPT-RU.md](docs/AI-AGENT-READONLY-AUDIT-PROMPT-RU.md) | Детерминированный 7-блочный read-only PowerShell-промпт аудита для быстрых Flash-моделей. |
-| [docs/ARCHITECTURE-AND-POSTMORTEM-LESSONS-RU.md](docs/ARCHITECTURE-AND-POSTMORTEM-LESSONS-RU.md) | Постмортем 5 фатальных антипаттернов Windows Kill Switch и математика `Variant B`. |
+| [docs/ARCHITECTURE-AND-POSTMORTEM-LESSONS-RU.md](docs/ARCHITECTURE-AND-POSTMORTEM-LESSONS-RU.md) | Постмортем 6 фатальных антипаттернов Windows Kill Switch и математика `Variant B`. |
+| [docs/EMERGENCY-RECOVERY-GUIDE-RU.md](docs/EMERGENCY-RECOVERY-GUIDE-RU.md) · [EN](docs/EMERGENCY-RECOVERY-GUIDE-EN.md) | Простая лестница из 4 уровней, если пропал интернет (1 клик, копипаст, Восстановление системы, VPN OFF vs сломанный ПК). |
+| [EMERGENCY-RESTORE-INTERNET.cmd](EMERGENCY-RESTORE-INTERNET.cmd) | Офлайн 1-клик восстановление интернета (сам поднимает права Администратора). |
+| [scripts/create-restore-point.ps1](scripts/create-restore-point.ps1) | Шаг 0: снимок брандмауэра/NIC/служб + родная точка восстановления Windows. |
+| [scripts/emergency-restore-internet.ps1](scripts/emergency-restore-internet.ps1) | Спасалка без зависимостей (без Common, без config.psd1, без mutex). |
 | [docs/CLAUDE-DESKTOP-ADMIN-CONFIG.md](docs/CLAUDE-DESKTOP-ADMIN-CONFIG.md) | Опциональная защита от supply-chain атак через managed-config реестр-политики Claude Desktop (desktop extensions, plugin marketplaces, локальные MCP-серверы). |
 | [docs/VLESS-REALITY-TRANSPORT-RECIPE.md](docs/VLESS-REALITY-TRANSPORT-RECIPE.md) | Опциональный рецепт DPI-устойчивого транспорта (sing-box 1.14+ с VLESS+REALITY+XTLS-Vision поверх TCP/443) для пользователей, у которых мобильный оператор режет рукопожатия WireGuard — сторож, Kill Switch и доказательство `0` утечек работают поверх sing-box так же, как поверх AmneziaWG. |
 | [docs/CLIENT-STATE-CLEANUP.md](docs/CLIENT-STATE-CLEANUP.md) | Рецепт device deprovisioning для `clean-claude-state.ps1` — framing (чистка своего устройства, НЕ смена аккаунта), дисклеймер 15 CFR §746.8 / OFAC, предупреждение про 13 GB Hyper-V VM Cowork в `Claude-Data\`, ловушка переустановки MSIX (HRESULT `0x80073CF6`), модель карантина `Move-Item`, 6 примеров использования, таблица troubleshooting. |
-| [scripts/install.ps1](scripts/install.ps1) | Инсталлятор «под ключ» (`-DryRun`, автоопределение AmneziaWG/WireGuard, SID ACL-блокировка `.conf`, чистая переустановка туннеля, ярлыки `.lnk` на Рабочий стол). Ключ `-ResetState` перед первой фазой запускает `clean-claude-state.ps1 -Execute -SkipConfirmation` с интерактивным `Y/N` на `Remove-AppxPackage` MSIX (чтобы не поймать HRESULT `0x80073CF6` при следующей переустановке Claude Desktop). |
+| [scripts/install.ps1](scripts/install.ps1) | Инсталлятор «под ключ» (Шаг 0 точка восстановления + спасалка, `-DryRun`, автоопределение AmneziaWG/WireGuard, SID ACL-блокировка `.conf`, auto `PersistentKeepalive = 25` на копии в GuardDir, чистая переустановка туннеля, ярлыки `.lnk` на Рабочий стол). Ключ `-ResetState` перед первой фазой запускает `clean-claude-state.ps1 -Execute -SkipConfirmation` с интерактивным `Y/N` на `Remove-AppxPackage` MSIX (чтобы не поймать HRESULT `0x80073CF6` при следующей переустановке Claude Desktop). |
 | [scripts/config.example.psd1](scripts/config.example.psd1) | Шаблон конфигурации без секретов (`AiBrowserPaths`, `LocalOnlyBrowserPaths`, `SingleBrowserMode`, `EnableLocalBrowserLaunchBlock`, `AvProduct`). |
 | [scripts/VPNGuard-Common.ps1](scripts/VPNGuard-Common.ps1) | Основная библиотека: математика IPv4 range/CIDR complement, 7 IPv6-префиксов, инкрементальное применение WFP через CIM, обнаружение MSIX/CLI/Comet, менеджер IFEO `FilterFullPath`. |
-| [scripts/apply-os-hygiene.ps1](scripts/apply-os-hygiene.ps1) | Автоматизация гигиены Windows 10/11 (IPv6, DNS/`-UseDhcpWifiDns`, SMHNR, TZ/`GeoId`, запрет доступа к геолокации, S0 Disconnected, политики Chrome/Edge, ручная блокировка GoogleUpdater). |
+| [scripts/apply-os-hygiene.ps1](scripts/apply-os-hygiene.ps1) | Автоматизация гигиены Windows 10/11 (IPv6, **DHCP DNS на Wi-Fi по умолчанию в `-All`**, опциональный `-SetDnsCloudflare`, SMHNR, TZ/`GeoId`, запрет доступа к геолокации, S0 Disconnected, политики Chrome/Edge, ручная блокировка GoogleUpdater, JSON-снимок до гигиены). |
 | [scripts/vpn-toggle.ps1](scripts/vpn-toggle.ps1) | Безопасный обработчик `On` / `Off` / `BackupPIA` с авто-рестартом по stale handshake, жизненным циклом IFEO и сохранением Wi-Fi при сбое. |
 | [scripts/vpn-watchdog.ps1](scripts/vpn-watchdog.ps1) | Умный сторож S0/boot с anti-flapping Circuit-Breaker и `SleepKill` (`PT0S`). |
 | [scripts/test-zero-leak-pktmon.ps1](scripts/test-zero-leak-pktmon.ps1) | Доказательство 0 утечек пакетным `pktmon` + positive Wi-Fi control (JSON-verdict). |
-| [scripts/rollback.ps1](scripts/rollback.ps1) | Безопасный аварийный откат (освобождает IFEO до mutex, закрывает ИИ-приложения, удаляет только правила `VPN-Guard-*`). |
+| [scripts/rollback.ps1](scripts/rollback.ps1) | Безопасный аварийный откат (освобождает IFEO до mutex, не останавливается на таймауте mutex, сбрасывает outbound Block, стопит туннель + `start=demand`, опциональный `-ResetDns`). |
 | [scripts/clean-claude-state.ps1](scripts/clean-claude-state.ps1) | Device deprovisioning владельцем: карантинит (`Move-Item`, никогда `Remove-Item`) локальное состояние Claude Code / Desktop на этой машине — dry-run по умолчанию, SHA-256 manifest, opt-in чистка Credential Manager + хирургия `mcpServers.time`, `ValidateScript` на `-QuarantineRoot`, см. **[docs/CLIENT-STATE-CLEANUP.md](docs/CLIENT-STATE-CLEANUP.md)**. |
 | [scripts/pre-launch-ip-guard.ps1](scripts/pre-launch-ip-guard.ps1) | Pre-launch sidecar для проверки реального exit IP перед стартом Claude — dot-source `VPNGuard-Common.ps1`, вызов `Get-CfTrace` через `$script:TunnelIp`, маппинг `Kind` в `PASS_*` / `WARN_*` / `FAIL_*` вердикт, exit `0` / `2` / `3`; `Mode=Block|Warn|Report`; JSON схема `vpn-guard/pre-launch-ip-guard/v1` + log-строка в `%ProgramData%\VPN-Guard\`; read-only, без Admin, закрывает гонку между падением туннеля и следующим циклом `vpn-watchdog.ps1`. |
 | [scripts/buttons/claude-cli-guarded.cmd](scripts/buttons/claude-cli-guarded.cmd) | Wrapper для Claude Code CLI — запускает `pre-launch-ip-guard.ps1 -Mode Block -Quiet` и при exit `0` стартует `claude` в новом `cmd.exe` окне; для нестандартной установки — env `CLAUDE_CLI_EXE`. Копируется `install.ps1` в `%ProgramData%\VPN-Guard\`, Desktop `.lnk` — "Claude Code (Guarded)". |

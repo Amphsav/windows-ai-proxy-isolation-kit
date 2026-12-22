@@ -1,6 +1,6 @@
-> **English Summary:** App-scoped WireGuard and AmneziaWG kill switch (`Variant B`, v2.3) for Windows 10/11. Pins AI apps, CLIs, MCP runtimes, and your chosen AI browser strictly to the VPN tunnel without setting a global outbound block, prevents accidental launches of local-only browsers via IFEO `FilterFullPath`, and verifies `0` leaked packets with `pktmon`.
+> **English Summary:** App-scoped WireGuard and AmneziaWG kill switch (`Variant B`, v2.4) for Windows 10/11. Pins AI apps, CLIs, MCP runtimes, and your chosen AI browser strictly to the VPN tunnel without setting a global outbound block, prevents accidental launches of local-only browsers via IFEO `FilterFullPath`, and verifies `0` leaked packets with `pktmon`.
 
-# Windows AI 代理与 VPN 出口隔离工具包 (`Variant B` · v2.3)
+# Windows AI 代理与 VPN 出口隔离工具包 (`Variant B` · v2.4)
 
 <p align="center">
   <a href="README.md">🇺🇸 English</a> &nbsp;|&nbsp;
@@ -12,11 +12,27 @@
   <img src="https://img.shields.io/badge/Platform-Windows%2010%20%2F%2011-0078D6?style=flat-square&logo=windows" alt="Windows 10/11" />
   <img src="https://img.shields.io/badge/PowerShell-5.1%2B-5391FE?style=flat-square&logo=powershell" alt="PowerShell 5.1+" />
   <img src="https://img.shields.io/badge/Tunnel-AmneziaWG%20%7C%20WireGuard-88171A?style=flat-square" alt="AmneziaWG and WireGuard" />
-  <img src="https://img.shields.io/badge/Release-v2.3-2EA043?style=flat-square" alt="Release v2.3" />
+  <img src="https://img.shields.io/badge/Release-v2.4-2EA043?style=flat-square" alt="Release v2.4" />
   <img src="https://img.shields.io/badge/License-MIT-blue?style=flat-square" alt="MIT License" />
 </p>
 
 > **面向 Windows 10/11（含家庭版 Home）的一键应用级 Kill Switch（支持 AmneziaWG 3.x 与 WireGuard）。** 将 AI 客户端（Claude、ChatGPT/Codex、Gemini/Antigravity、OpenCode、Grok、Perplexity Comet）、MCP 工具链及指定 AI 浏览器严格锁定在隧道 IP 内（内置 `pktmon` 抓包证明 `0` 泄漏），在 VPN 开启时通过 Windows IFEO（`FilterFullPath`）阻止误开本地直连浏览器，彻底堵住 IPv6 / WebRTC / DNS / S0 待机唤醒 / 杀毒软件 HTTPS 劫持泄漏，并且**绝不会导致 Windows DNS、NLA 或 Wi-Fi 断网变砖**。
+
+---
+
+## v2.4 新特性（Zero-Brick Resilience）
+
+- **修复整机断网死锁：** 已死的 AmneziaWG/WireGuard `0.0.0.0/0` 隧道不再把 `NlaSvc` 致盲，看门狗也不会永远 `skip-failcount`。无物理网关时会停掉死隧道；有网关时始终推进熔断器。
+- **`apply-os-hygiene.ps1 -All` 默认把物理 Wi-Fi DNS 留在 DHCP**（仅在你明确需要且 ISP 允许时才用 `-SetDnsCloudflare` 写入 `1.1.1.1`）。
+- **强制 Step 0：** `install.ps1` 在改动隧道或防火墙之前创建 Windows 系统还原点与预安装快照。
+- **离线救援：** [`EMERGENCY-RESTORE-INTERNET.cmd`](EMERGENCY-RESTORE-INTERNET.cmd) 以及桌面快捷方式 **EMERGENCY RESTORE INTERNET** 在任何 WFP 规则生效前就会就位。四级阶梯见 [docs/EMERGENCY-RECOVERY-GUIDE-EN.md](docs/EMERGENCY-RECOVERY-GUIDE-EN.md)。
+
+## 断网了怎么办？
+
+1. 双击桌面上的 **EMERGENCY RESTORE INTERNET**（或运行 [`EMERGENCY-RESTORE-INTERNET.cmd`](EMERGENCY-RESTORE-INTERNET.cmd)）。
+2. 快捷方式丢失时，按 [docs/EMERGENCY-RECOVERY-GUIDE-EN.md](docs/EMERGENCY-RECOVERY-GUIDE-EN.md) 的四级阶梯：复制粘贴 PowerShell，然后 `rstrui.exe`。
+3. 提前创建还原点：[`scripts/create-restore-point.ps1`](scripts/create-restore-point.ps1) 或 Win+R → `sysdm.cpl` → 系统保护 → 创建。`install.ps1` 会作为 Step 0 自动执行。
+4. 点击 **VPN OFF** 后 Edge 能上网、而 Chrome/Claude/Cursor 连不上，这是 Kill Switch（防止家庭 IP 泄漏），不是系统坏了。
 
 ---
 
@@ -33,7 +49,7 @@ flowchart TD
 
 ### 方案对比：全局防火墙阻断 vs `Variant B`（本工具包）vs 硬件路由器
 
-| 维度 | 全局 `DefaultOutboundAction = Block` | **本工具包 (`Variant B` v2.3)** | 旁路 OpenWrt / GL.iNet 路由器 |
+| 维度 | 全局 `DefaultOutboundAction = Block` | **本工具包 (`Variant B` v2.4)** | 旁路 OpenWrt / GL.iNet 路由器 |
 |---|---|---|---|
 | **VPN 断线或 S0 休眠唤醒** | 极易导致 DNS / Wi-Fi 彻底断网 | AI 与专用浏览器 0 泄漏锁定；Edge 与系统正常在线 | 整个局域网断网，PC 系统无损 |
 | **Windows IPv6 泄漏防护** | 容易漏掉 Happy Eyeballs 或破坏 `::1` | 每个进程 7 个 IPv6 前缀 + 物理网卡关闭 `ms_tcpip6`（保留 `::1`） | 网关层统一阻断 |
@@ -50,9 +66,14 @@ flowchart TD
 2. **以管理员身份**启动你的 AI 助手（Claude Code、Grok CLI、Codex、OpenCode、Gemini CLI、Antigravity、Cursor）。
 3. 打开 **[docs/AI-SETUP-MASTER-PROMPT-ZH.md](docs/AI-SETUP-MASTER-PROMPT-ZH.md)**，填写 6 行用户信息卡片并发送——AI 会先执行 **阶段 0a**（交互式确认你的多浏览器/单浏览器分工与杀毒软件 HTTPS 排除项），再安全推进 7 个分步验收阶段。
 
-### 方式二：管理员 PowerShell 4 步手动部署
+### 方式二：管理员 PowerShell 手动部署
 ```powershell
-# 第 1 步：无修改预检 .conf 文件（-DryRun）
+# 第 0 步：Windows 系统还原点 + 预安装快照（install.ps1 也会自动执行）
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\scripts\create-restore-point.ps1
+# 图形界面：Win+R -> sysdm.cpl -> 系统保护 -> 配置 -> 启用 -> 创建
+# 请保留 EMERGENCY-RESTORE-INTERNET.cmd（install.ps1 一开始就会在桌面创建快捷方式）
+
+# 第 1 步：无修改预检 .conf 文件（-DryRun，会预览 Step 0）
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\scripts\install.ps1 `
   -ConfPath "C:\path\to\your-vpn.conf" -ExpectedLoc US -TunnelName wg-ai -DryRun
 
@@ -60,7 +81,9 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\scripts\install.ps1 `
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\scripts\install.ps1 `
   -ConfPath "C:\path\to\your-vpn.conf" -ExpectedLoc US -TunnelName wg-ai
 
-# 第 3 步：应用 Windows 10/11 系统防泄漏配置（出差/酒店/手机热点笔记本请加 -UseDhcpWifiDns）
+# 第 3 步：应用 Windows 10/11 系统防泄漏配置
+# -All 现在默认把物理 Wi-Fi DNS 留在 DHCP。
+# 仅在你明确需要且 ISP 允许向 1.1.1.1 发送 UDP/53 时才加 -SetDnsCloudflare。
 # 注意：Windows GeoId（美国 244）与 Chrome countryid_at_install（美国 21843）编码不同！
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File "C:\ProgramData\VPN-Guard\apply-os-hygiene.ps1" `
   -All -Timezone "Eastern Standard Time" -GeoId 244
@@ -120,18 +143,22 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File "C:\ProgramData\VPN-Guar
 | [docs/MANUAL-CHECKLIST-EN.md](docs/MANUAL-CHECKLIST-EN.md) · [RU](docs/MANUAL-CHECKLIST-RU.md) · [ZH](docs/MANUAL-CHECKLIST-ZH.md) | 完整的人工核验清单（IPv6、DNS/DoH、Ping/RTT/MTU/JA4T、NTP/TZ/`countryid_at_install`、WebRTC、杀软 TLS MITM、Google 账号与移动网络）。 |
 | [docs/CHECKLIST-HUMAN-AND-AI-RU.md](docs/CHECKLIST-HUMAN-AND-AI-RU.md) | 完整的 4 层技术指纹审计参考（俄语）。 |
 | [docs/AI-AGENT-READONLY-AUDIT-PROMPT-RU.md](docs/AI-AGENT-READONLY-AUDIT-PROMPT-RU.md) | 确定性 7 块只读 PowerShell 审计提示词（面向快速 Flash 级别模型）。 |
-| [docs/ARCHITECTURE-AND-POSTMORTEM-LESSONS-RU.md](docs/ARCHITECTURE-AND-POSTMORTEM-LESSONS-RU.md) | 5 个致命 Windows Kill Switch 反模式复盘与 `Variant B` 数学分析。 |
+| [docs/ARCHITECTURE-AND-POSTMORTEM-LESSONS-RU.md](docs/ARCHITECTURE-AND-POSTMORTEM-LESSONS-RU.md) | 6 个致命 Windows Kill Switch 反模式复盘与 `Variant B` 数学分析。 |
+| [docs/EMERGENCY-RECOVERY-GUIDE-EN.md](docs/EMERGENCY-RECOVERY-GUIDE-EN.md) · [RU](docs/EMERGENCY-RECOVERY-GUIDE-RU.md) | 整机断网时的四级救援（桌面一键、复制粘贴、系统还原、VPN OFF 与真断网的区别）。 |
+| [EMERGENCY-RESTORE-INTERNET.cmd](EMERGENCY-RESTORE-INTERNET.cmd) | 离线一键恢复互联网（自动提权；可从仓库、GuardDir 或 U 盘运行）。 |
+| [scripts/create-restore-point.ps1](scripts/create-restore-point.ps1) | Step 0：防火墙/网卡/服务快照 + 原生 Windows 系统还原点。 |
+| [scripts/emergency-restore-internet.ps1](scripts/emergency-restore-internet.ps1) | 零依赖救援脚本（不加载 Common、不读 config.psd1、不等待互斥锁）。 |
 | [docs/CLAUDE-DESKTOP-ADMIN-CONFIG.md](docs/CLAUDE-DESKTOP-ADMIN-CONFIG.md) | 通过 Claude Desktop managed-config 注册表策略可选加固供应链（desktop extensions、plugin marketplaces、本地 MCP 服务器）。 |
 | [docs/VLESS-REALITY-TRANSPORT-RECIPE.md](docs/VLESS-REALITY-TRANSPORT-RECIPE.md) | 可选的 DPI 抗阻断传输配方（sing-box 1.14+ 搭配 VLESS+REALITY+XTLS-Vision 承载于 TCP/443），适用于手机运营商阻断 WireGuard 握手的用户——工具包的看门狗、Kill Switch 与零泄漏证明在 sing-box 之上与在 AmneziaWG 之上完全相同地工作。 |
 | [docs/CLIENT-STATE-CLEANUP.md](docs/CLIENT-STATE-CLEANUP.md) | `clean-claude-state.ps1` 的设备退役配方——定位（设备退役清理，而非账户切换）、15 CFR §746.8 / OFAC 说明、`Claude-Data\` 中 13 GB Hyper-V VM 警告、MSIX 重装陷阱（HRESULT `0x80073CF6`）、`Move-Item` 隔离模型、6 个使用示例、故障排查表。 |
-| [scripts/install.ps1](scripts/install.ps1) | 一键安装器（`-DryRun`、AmneziaWG/WireGuard 自动识别、`.conf` SID ACL 锁定、隧道干净重装、桌面 `.lnk` 快捷方式）。`-ResetState` 开关会在 Phase 1 之前以交互式 `Y/N` 先 `Remove-AppxPackage` MSIX、再运行 `clean-claude-state.ps1 -Execute -SkipConfirmation`，避免下一次 Claude Desktop 重装遇到 HRESULT `0x80073CF6`。 |
+| [scripts/install.ps1](scripts/install.ps1) | 一键安装器（Step 0 还原点 + 救援快捷方式、`-DryRun`、AmneziaWG/WireGuard 自动识别、`.conf` SID ACL 锁定、对 GuardDir 副本自动写入 `PersistentKeepalive = 25`、隧道干净重装、桌面 `.lnk` 快捷方式）。`-ResetState` 开关会在 Phase 1 之前以交互式 `Y/N` 先 `Remove-AppxPackage` MSIX、再运行 `clean-claude-state.ps1 -Execute -SkipConfirmation`，避免下一次 Claude Desktop 重装遇到 HRESULT `0x80073CF6`。 |
 | [scripts/config.example.psd1](scripts/config.example.psd1) | 零机密配置模板（`AiBrowserPaths`、`LocalOnlyBrowserPaths`、`SingleBrowserMode`、`EnableLocalBrowserLaunchBlock`、`AvProduct`）。 |
 | [scripts/VPNGuard-Common.ps1](scripts/VPNGuard-Common.ps1) | 核心库：IPv4 范围/CIDR 补码数学、7 个 IPv6 前缀、通过 CIM 的 WFP 增量下发、MSIX/CLI/Comet 发现、IFEO `FilterFullPath` 管理器。 |
-| [scripts/apply-os-hygiene.ps1](scripts/apply-os-hygiene.ps1) | Windows 10/11 自动化防泄漏配置（IPv6、DNS/`-UseDhcpWifiDns`、SMHNR、TZ/`GeoId`、拒绝位置访问、S0 Disconnected、Chrome/Edge 策略、手动锁定 GoogleUpdater）。 |
+| [scripts/apply-os-hygiene.ps1](scripts/apply-os-hygiene.ps1) | Windows 10/11 自动化防泄漏配置（IPv6、**`-All` 默认 DHCP Wi-Fi DNS**、可选 `-SetDnsCloudflare`、SMHNR、TZ/`GeoId`、拒绝位置访问、S0 Disconnected、Chrome/Edge 策略、手动锁定 GoogleUpdater、卫生变更前 JSON 快照）。 |
 | [scripts/vpn-toggle.ps1](scripts/vpn-toggle.ps1) | 安全的 `On` / `Off` / `BackupPIA` 处理器，支持过期握手自动重启、IFEO 生命周期管理、故障时保留 Wi-Fi。 |
 | [scripts/vpn-watchdog.ps1](scripts/vpn-watchdog.ps1) | 智能 S0/启动守护进程，含防抖动 Circuit-Breaker 和 `SleepKill`（`PT0S`）。 |
 | [scripts/test-zero-leak-pktmon.ps1](scripts/test-zero-leak-pktmon.ps1) | 数据包级 `pktmon` 零泄漏证明 + 正向 Wi-Fi 对照（JSON 结果）。 |
-| [scripts/rollback.ps1](scripts/rollback.ps1) | 安全的紧急回滚（先于互斥锁释放 IFEO、关闭 AI 应用、仅清理 `VPN-Guard-*` 规则）。 |
+| [scripts/rollback.ps1](scripts/rollback.ps1) | 安全的紧急回滚（先于互斥锁释放 IFEO、互斥锁超时不中止、复位 outbound Block、停止隧道并 `start=demand`、可选 `-ResetDns`）。 |
 | [scripts/clean-claude-state.ps1](scripts/clean-claude-state.ps1) | 所有者侧设备退役清理：以 `Move-Item`（永不 `Remove-Item`）将本机 Claude Code / Desktop 本地状态移入隔离区——默认 dry-run、SHA-256 清单、可选清理凭据管理器 + `mcpServers.time` 外科式删除、对 `-QuarantineRoot` 启用 `ValidateScript`，详见 **[docs/CLIENT-STATE-CLEANUP.md](docs/CLIENT-STATE-CLEANUP.md)**。 |
 | [scripts/pre-launch-ip-guard.ps1](scripts/pre-launch-ip-guard.ps1) | 启动前独立 IP 探测 sidecar——dot-source `VPNGuard-Common.ps1`、经 `$script:TunnelIp` 调用 `Get-CfTrace`、把 `Kind` 映射为 `PASS_*` / `WARN_*` / `FAIL_*` 判决，退出码 `0` / `2` / `3`；`Mode=Block|Warn|Report`；JSON 架构 `vpn-guard/pre-launch-ip-guard/v1` + 一行日志写到 `%ProgramData%\VPN-Guard\`；只读、无需 Admin，填补隧道掉线与下一个 `vpn-watchdog.ps1` 周期之间的竞争窗口。 |
 | [scripts/buttons/claude-cli-guarded.cmd](scripts/buttons/claude-cli-guarded.cmd) | Claude Code CLI 的预启动守护 wrapper——运行 `pre-launch-ip-guard.ps1 -Mode Block -Quiet`，仅在退出码 `0` 时经新 `cmd.exe` 窗口启动 `claude`；非标准安装可通过环境变量 `CLAUDE_CLI_EXE` 覆盖。由 `install.ps1` 复制到 `%ProgramData%\VPN-Guard\`，桌面快捷方式名为 "Claude Code (Guarded)"。 |

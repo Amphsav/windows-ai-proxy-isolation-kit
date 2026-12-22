@@ -7,12 +7,15 @@
 #   - NEVER import a whole firewall policy (.wfw).
 #   - NEVER pin a dynamic VPN endpoint FQDN in hosts.
 
-$script:GuardVersion = 'v2.3.0-turnkey-safe'
+$script:GuardVersion = 'v2.4.0-zero-brick'
 $script:GuardDir = 'C:\ProgramData\VPN-Guard'
 $script:TunnelClient = 'Auto'
 $script:TunnelAdapter = 'wg-ai'
 $script:TunnelService = ''
 $script:TunnelIp = '10.99.0.2'
+$script:TunnelIpFromConfig = $false
+# Virtual/tunnel adapters that must never drive HasGateway / Signature / physical DNS.
+$script:VirtualAdapterPattern = 'WireGuard|Amnezia|Wintun|TAP|Hyper-V|vEthernet|WSL|Loopback|Bluetooth|VMware|VirtualBox|sing-box|wgpia|Tailscale|ZeroTier|NordLynx|Proton|OpenVPN'
 $script:ExpectedLoc = 'US'
 $script:ExpectedColo = ''
 $script:ExpectedExitIp = ''
@@ -81,6 +84,7 @@ if ($null -ne $script:ConfigPath) {
         }
         if ($__cfg.ContainsKey('TunnelIp') -and -not [string]::IsNullOrWhiteSpace([string]$__cfg.TunnelIp)) {
             $script:TunnelIp = [string]$__cfg.TunnelIp
+            $script:TunnelIpFromConfig = $true
         }
         if ($__cfg.ContainsKey('ExpectedLoc') -and -not [string]::IsNullOrWhiteSpace([string]$__cfg.ExpectedLoc)) {
             $script:ExpectedLoc = ([string]$__cfg.ExpectedLoc).Trim().ToUpperInvariant()
@@ -206,7 +210,25 @@ if (Test-Path -LiteralPath $script:ConfPath) {
             }
         }
     } catch {
-        # Fallback to TunnelIp from config.psd1 when non-Admin lacks read ACL on .conf
+        # Fallback to TunnelIp from config.psd1 when non-Admin lacks read ACL on .conf.
+        # If config.psd1 also had no live IP, read the tunnel adapter IPv4 (non-fatal).
+        $ex = $_.Exception
+        $isAccess = $false
+        while ($null -ne $ex) {
+            if (($ex -is [System.UnauthorizedAccessException]) -or ($ex -is [System.IO.IOException])) {
+                $isAccess = $true
+                break
+            }
+            $ex = $ex.InnerException
+        }
+        if ($isAccess -and (-not $script:TunnelIpFromConfig)) {
+            try {
+                $__liveIp = Get-NetIPAddress -InterfaceAlias $script:TunnelAdapter -AddressFamily IPv4 -ErrorAction Stop |
+                    Where-Object { $_.IPAddress -notlike '127.*' -and $_.IPAddress -notlike '169.254.*' } |
+                    Select-Object -First 1
+                if ($null -ne $__liveIp) { $script:TunnelIp = [string]$__liveIp.IPAddress }
+            } catch { }
+        }
     }
 }
 # T-07: for SingBox, prefer the live Wintun adapter IP over the stub .conf [Interface] Address
@@ -226,7 +248,7 @@ if ($script:ResolvedTunnelClient -eq 'SingBox') {
 
 function Invoke-RotateGuardLog {
     # T-49: single-slot rotation. Keeps <name>.1.log as the previous full file and
-    # starts a fresh <name>. Non-fatal on error — logging must never block the kill switch.
+    # starts a fresh <name>. Non-fatal on error  -  logging must never block the kill switch.
     param([string]$Path, [int]$MaxBytes = 5242880)
     try {
         if (-not (Test-Path -LiteralPath $Path)) { return }
@@ -270,7 +292,7 @@ function Test-Phase4ReadyFile {
 
 function Test-GuardArmed {
     # Both are required: verified exit marker (phase4.ready) AND installed tunnel service.
-    # v2.3 fix (T-29): fail-close if config.psd1 could not be parsed — otherwise the kit would
+    # v2.3 fix (T-29): fail-close if config.psd1 could not be parsed  -  otherwise the kit would
     # keep running on baked-in defaults (US exit loc, generic blocked countries list) regardless
     # of what the operator actually configured, which is exactly the leak this kit is here to prevent.
     if ($script:ConfigInvalid) { return $false }
@@ -950,7 +972,7 @@ function Test-ForeignKillSwitchPresent {
         foreach ($m in $markers) { if ($dn -like $m) { $matched = $true; break } }
         $matched
     })
-    return ,$hits
+    return $hits
 }
 
 function Invoke-EnsureOutboundAllow {
@@ -1185,10 +1207,22 @@ function Get-AddressMode {
 # mirrors apply-os-hygiene.ps1:137. Get-NetAdapter -Physical already excludes most
 # virtual adapters; the regex is a defense-in-depth backstop for builds where
 # WireGuard/AmneziaWG register as physical.
+function Test-VirtualOrTunnelAdapter {
+    param($Adapter)
+    if ($null -eq $Adapter) { return $true }
+    $name = [string]$Adapter.Name
+    $desc = [string]$Adapter.InterfaceDescription
+    if ($name -eq $script:TunnelAdapter) { return $true }
+    if ($name -eq 'wgpia0') { return $true }
+    if ($name -match $script:VirtualAdapterPattern) { return $true }
+    if ($desc -match $script:VirtualAdapterPattern) { return $true }
+    return $false
+}
+
 function Get-PhysicalNicNames {
     $nics = @(Get-NetAdapter -Physical -ErrorAction SilentlyContinue | Where-Object {
             ($_.Status -eq 'Up') -and
-            ($_.InterfaceDescription -notmatch 'WireGuard|Amnezia|Wintun|TAP|Hyper-V|Loopback|Bluetooth')
+            (-not (Test-VirtualOrTunnelAdapter $_))
         })
     $names = New-Object System.Collections.Generic.List[string]
     foreach ($nic in $nics) {
@@ -1294,12 +1328,27 @@ function Invoke-CfTraceCurl {
     }
     $proc = New-Object System.Diagnostics.Process
     $proc.StartInfo = $psi
-    try { [void]$proc.Start() } catch { return '' }
-    $stdout = $proc.StandardOutput.ReadToEnd()
-    $null = $proc.StandardError.ReadToEnd()
-    [void]$proc.WaitForExit()
-    if ($proc.ExitCode -ne 0) { return '' }
-    return $stdout
+    try {
+        [void]$proc.Start()
+        $outTask = $proc.StandardOutput.ReadToEndAsync()
+        $errTask = $proc.StandardError.ReadToEndAsync()
+        $waitMs = ($TimeoutSec + 5) * 1000
+        if (-not $proc.WaitForExit($waitMs)) {
+            try { $proc.Kill() } catch { }
+            try { [void]$proc.WaitForExit(3000) } catch { }
+            return ''
+        }
+        $proc.WaitForExit()
+        $stdout = ''
+        try { $stdout = [string]$outTask.GetAwaiter().GetResult() } catch { $stdout = '' }
+        try { $null = $errTask.GetAwaiter().GetResult() } catch { }
+        if ($proc.ExitCode -ne 0) { return '' }
+        return $stdout
+    } catch {
+        return ''
+    } finally {
+        try { $proc.Dispose() } catch { }
+    }
 }
 
 function Test-IpAssignedLocal {
@@ -1319,7 +1368,7 @@ function Get-CfTrace {
     # not locally assigned (fail-closed, never fall back to direct route). Second endpoint
     # (api.ipify.org) is a redundancy fallback that still binds the same interface: when
     # Cloudflare's trace is unreachable but the tunnel IP is up, we at least learn the
-    # exit IP (loc/colo unknown then — caller must treat FALLBACK_EXIT_IP as not matching
+    # exit IP (loc/colo unknown then  -  caller must treat FALLBACK_EXIT_IP as not matching
     # ExpectedLoc). BACKUP callers (PIA wgpia0) pass -BindIp explicitly; main-tunnel
     # callers rely on the default $script:TunnelIp.
     # --noproxy * and -4 keep this trace off loopback proxies and off IPv6.
@@ -1424,20 +1473,35 @@ function Start-PiaSoft {
 
 function Start-AwgTunnelService {
     if (-not (Test-TunnelServicePresent)) { throw ('tunnel service is missing: ' + $script:TunnelService) }
+    try { & sc.exe config $script:TunnelService start= auto | Out-Null } catch { }
+    try { & sc.exe failure $script:TunnelService reset= 86400 actions= restart/5000/restart/15000/restart/30000 | Out-Null } catch { }
     Start-Service -Name $script:TunnelService -ErrorAction Stop
 }
 
 function Stop-AwgTunnelService {
+    param([switch]$DisableStartup)
     if (-not (Test-TunnelServicePresent)) { return }
+    if ($DisableStartup) {
+        try { & sc.exe config $script:TunnelService start= disabled | Out-Null } catch { }
+        try { & sc.exe failure $script:TunnelService reset= 0 actions= "" | Out-Null } catch { }
+    }
     $svc = Get-Service -Name $script:TunnelService -ErrorAction SilentlyContinue
     if (($null -ne $svc) -and ($svc.Status -ne 'Stopped')) {
-        Stop-Service -Name $script:TunnelService -Force -ErrorAction Stop
+        try { Stop-Service -Name $script:TunnelService -Force -NoWait -ErrorAction SilentlyContinue } catch { }
+        try { & sc.exe stop $script:TunnelService | Out-Null } catch { }
+        $deadline = (Get-Date).AddSeconds(15)
+        while ((Get-Date) -lt $deadline) {
+            $cur = Get-Service -Name $script:TunnelService -ErrorAction SilentlyContinue
+            if (($null -eq $cur) -or ($cur.Status -eq 'Stopped')) { return }
+            Start-Sleep -Milliseconds 300
+        }
     }
 }
 
 function Restart-AwgTunnelService {
     if (-not (Test-TunnelServicePresent)) { throw ('tunnel service is missing: ' + $script:TunnelService) }
-    Restart-Service -Name $script:TunnelService -Force -ErrorAction Stop
+    Stop-AwgTunnelService
+    Start-AwgTunnelService
 }
 
 function Convert-HandshakeTextToSeconds {
@@ -1459,6 +1523,22 @@ function Convert-HandshakeTextToSeconds {
 
 function Get-HandshakeAgeSeconds {
     # Returns $null when the handshake line is missing. Never logs keys or raw CLI output.
+    # SingBox has no `wg show` CLI: treat the tunnel as healthy ONLY when the service is
+    # Running, the tunnel IP is assigned, and Get-CfTrace confirms a verified target exit
+    # (TARGET_STATIC_EXIT or TARGET_LOC_EXIT) - never accept BLOCKED_ORIGIN / OTHER / FALLBACK.
+    if ($script:ResolvedTunnelClient -eq 'SingBox') {
+        $sbSvc = Get-Service -Name $script:TunnelService -ErrorAction SilentlyContinue
+        if (($null -eq $sbSvc) -or ($sbSvc.Status -ne 'Running')) { return $null }
+        if (-not (Test-TunnelIpAssigned)) { return $null }
+        try {
+            $trace = Get-CfTrace
+            $goodKinds = @('TARGET_STATIC_EXIT', 'TARGET_LOC_EXIT')
+            if ($goodKinds -contains [string]$trace.Kind) { return 0 }
+            return $null
+        } catch {
+            return $null
+        }
+    }
     if (-not (Test-Path -LiteralPath $script:TunnelCli)) { return $null }
     $psi = New-Object System.Diagnostics.ProcessStartInfo
     $psi.FileName = $script:TunnelCli
@@ -1469,9 +1549,25 @@ function Get-HandshakeAgeSeconds {
     $psi.CreateNoWindow = $true
     $proc = New-Object System.Diagnostics.Process
     $proc.StartInfo = $psi
-    [void]$proc.Start()
-    $stdout = $proc.StandardOutput.ReadToEnd()
-    [void]$proc.WaitForExit()
+    $stdout = ''
+    try {
+        [void]$proc.Start()
+        $outTask = $proc.StandardOutput.ReadToEndAsync()
+        $errTask = $proc.StandardError.ReadToEndAsync()
+        # Drain stdout/stderr asynchronously before WaitForExit to prevent pipe deadlocks.
+        if (-not $proc.WaitForExit(10000)) {
+            try { $proc.Kill() } catch { }
+            try { [void]$proc.WaitForExit(3000) } catch { }
+            return $null
+        }
+        $proc.WaitForExit()
+        try { $stdout = [string]$outTask.GetAwaiter().GetResult() } catch { $stdout = '' }
+        try { $null = $errTask.GetAwaiter().GetResult() } catch { }
+    } catch {
+        return $null
+    } finally {
+        try { $proc.Dispose() } catch { }
+    }
     $age = $null
     foreach ($line in ($stdout -split "`r?`n")) {
         if ($line -match 'latest handshake:\s*(.*)$') {
@@ -1599,17 +1695,34 @@ function Disable-GuardTasks {
 
 function Uninstall-AwgTunnelIfPresent {
     if (-not (Test-TunnelServicePresent)) { return 'SERVICE_ABSENT' }
-    if (-not (Test-Path -LiteralPath $script:TunnelGui)) { throw ('tunnel binary missing: ' + $script:TunnelGui) }
+    # Disable service + clear SCM crash-recovery actions BEFORE stopping so SCM cannot resurrect it.
+    try { Stop-AwgTunnelService -DisableStartup } catch { }
+    if ($script:ResolvedTunnelClient -eq 'SingBox') {
+        return 'SINGBOX_STOPPED_DISABLED'
+    }
+    if (-not (Test-Path -LiteralPath $script:TunnelGui)) {
+        return 'TUNNEL_BINARY_MISSING start=disabled'
+    }
     $psi = New-Object System.Diagnostics.ProcessStartInfo
     $psi.FileName = $script:TunnelGui
-    $psi.Arguments = '/uninstalltunnelservice ' + $script:TunnelAdapter
+    $psi.Arguments = '/uninstalltunnelservice "' + $script:TunnelAdapter + '"'
     $psi.UseShellExecute = $false
     $psi.CreateNoWindow = $true
     $proc = New-Object System.Diagnostics.Process
     $proc.StartInfo = $psi
-    [void]$proc.Start()
-    [void]$proc.WaitForExit()
-    return ('UNINSTALL_EXIT=' + $proc.ExitCode)
+    try {
+        [void]$proc.Start()
+        if (-not $proc.WaitForExit(20000)) {
+            try { $proc.Kill() } catch { }
+            try { [void]$proc.WaitForExit(3000) } catch { }
+            return 'UNINSTALL_TIMEOUT_KILLED start=disabled'
+        }
+        return ('UNINSTALL_EXIT=' + $proc.ExitCode)
+    } catch {
+        return ('UNINSTALL_ERROR start=disabled')
+    } finally {
+        try { $proc.Dispose() } catch { }
+    }
 }
 
 function Test-AiBlockLockedToIp {
@@ -1678,7 +1791,7 @@ function Test-AiBlockLockedToIp {
 }
 
 function Clear-WatchdogStateFiles {
-    foreach ($name in @('pause-until.txt', 'fail-count.txt', 'tunnel-down-since.txt', 'paused-net-sig.txt', 'last-pause-reset.txt')) {
+    foreach ($name in @('pause-until.txt', 'fail-count.txt', 'tunnel-down-since.txt', 'paused-net-sig.txt', 'paused-topo-sig.txt', 'last-pause-reset.txt')) {
         $path = Join-Path $script:GuardDir $name
         if (Test-Path -LiteralPath $path) {
             Remove-Item -LiteralPath $path -Force -ErrorAction SilentlyContinue
@@ -1690,8 +1803,9 @@ function Get-PhysicalNetworkState {
     $hasGw = $false
     $hasInet = $false
     $lines = New-Object System.Collections.Generic.List[string]
+    $topoLines = New-Object System.Collections.Generic.List[string]
     $adapters = @(Get-NetAdapter -ErrorAction SilentlyContinue | Where-Object {
-            ($_.Status -eq 'Up') -and ($_.Name -ne $script:TunnelAdapter) -and ($_.Name -ne 'wgpia0')
+            ($_.Status -eq 'Up') -and (-not (Test-VirtualOrTunnelAdapter $_))
         })
     foreach ($ad in $adapters) {
         $hop = ''
@@ -1716,20 +1830,28 @@ function Get-PhysicalNetworkState {
             if ($conn -eq 'Internet') { $hasInet = $true }
         }
         $lines.Add([string]$ad.Name + '|' + $hop + '|' + $conn) | Out-Null
+        $topoLines.Add([string]$ad.Name + '|' + $hop) | Out-Null
     }
     $arr = $lines.ToArray()
     if ($arr.Count -gt 1) { [Array]::Sort($arr) }
     $payload = [string]::Join("`n", $arr)
+    $tArr = $topoLines.ToArray()
+    if ($tArr.Count -gt 1) { [Array]::Sort($tArr) }
+    $topoPayload = [string]::Join("`n", $tArr)
     $sha = [System.Security.Cryptography.SHA256]::Create()
     try {
         $bytes = [System.Text.Encoding]::UTF8.GetBytes($payload)
         $hash = $sha.ComputeHash($bytes)
+        $hex = ([System.BitConverter]::ToString($hash)).Replace('-', '').ToLowerInvariant()
+        $sig = $hex.Substring(0, 16)
+        $tBytes = [System.Text.Encoding]::UTF8.GetBytes($topoPayload)
+        $tHash = $sha.ComputeHash($tBytes)
+        $tHex = ([System.BitConverter]::ToString($tHash)).Replace('-', '').ToLowerInvariant()
+        $topoSig = $tHex.Substring(0, 16)
     } finally {
         $sha.Dispose()
     }
-    $hex = ([System.BitConverter]::ToString($hash)).Replace('-', '').ToLowerInvariant()
-    $sig = $hex.Substring(0, 16)
-    return [pscustomobject]@{ HasGateway = $hasGw; HasInternet = $hasInet; Signature = $sig }
+    return [pscustomobject]@{ HasGateway = $hasGw; HasInternet = $hasInet; Signature = $sig; TopologySig = $topoSig }
 }
 
 # === v2.3 Universal Local-Only Browser Isolation (WFP + IFEO FilterFullPath Launch Block) ===

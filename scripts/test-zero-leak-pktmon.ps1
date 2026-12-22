@@ -28,7 +28,7 @@ function Invoke-Ja4SelfCheck {
     # Helps detect AV TLS MITM (Kaspersky Web Anti-Virus, ESET SSL/TLS scanning,
     # AdGuard, BitDefender TLS interception) which rewrites the TLS handshake,
     # breaks Cloudflare JS challenges and causes captcha loops on claude.ai.
-    # NEVER FAILS the main verdict — INFO-level diagnostic only. Supersedes T-11.
+    # NEVER FAILS the main verdict  -  INFO-level diagnostic only. Supersedes T-11.
     # Returns a hashtable with keys: status, actual, expected_prefix, note.
     $result = @{
         status          = 'SKIPPED_UNKNOWN'
@@ -81,7 +81,7 @@ function Invoke-Ja4SelfCheck {
     $result.actual = $actual
     if ($actual -notmatch '^t1[23]d') {
         $result.status = 'WARN_TLS_ANOMALY'
-        $result.note   = ('JA4 does not start with t12d/t13d (actual=' + $actual + ') — unusual TLS stack, possible downgrade MITM.')
+        $result.note   = ('JA4 does not start with t12d/t13d (actual=' + $actual + ')  -  unusual TLS stack, possible downgrade MITM.')
         return $result
     }
     if ($actual.StartsWith($result.expected_prefix)) {
@@ -199,7 +199,7 @@ if ($mcpExes.Count -gt 0) {
     $warnings.Add('MCP wrapper(s) enumerated; active probe deferred (shims spawn node.exe which is already covered by node_probe). Full MCP egress audit = T-35 followup.')
 }
 
-# Hyper-V vSwitch (Internal + External) — pure enumeration, no probe
+# Hyper-V vSwitch (Internal + External)  -  pure enumeration, no probe
 try {
     $vmswitches = @(Get-VMSwitch -ErrorAction Stop)
     $hyperVSwitches = $vmswitches.Count
@@ -207,11 +207,11 @@ try {
         $warnings.Add("Hyper-V detected: $hyperVSwitches vSwitch(es). --comp all captures their vEthernet adapters; VM-internal flows still require a probe inside the VM.")
     }
 } catch {
-    # Hyper-V feature not installed — not an error
+    # Hyper-V feature not installed  -  not an error
     $hyperVSwitches = 0
 }
 
-# JA4 self-check (T-43) — passive, runs BEFORE tunnel toggle so the handshake
+# JA4 self-check (T-43)  -  passive, runs BEFORE tunnel toggle so the handshake
 # goes through the user's normal path; INFO-level only, never fails verdict.
 $ja4Result = Invoke-Ja4SelfCheck
 $ja4Status = [string]$ja4Result.status
@@ -246,7 +246,7 @@ try {
             $pyBlockedResult = 'BLOCKED_10013_OK'
         } elseif ($LASTEXITCODE -ne 0) {
             $pyBlockedResult = 'BLOCKED_OTHER_ERR'
-            $warnings.Add('python.exe exited non-zero without a 10013/PermissionError/Errno-13 signature — treat BLOCKED_OTHER_ERR cautiously.')
+            $warnings.Add('python.exe exited non-zero without a 10013/PermissionError/Errno-13 signature  -  treat BLOCKED_OTHER_ERR cautiously.')
         } else {
             $pyBlockedResult = 'LEAK_CONNECTED_FAIL'
         }
@@ -260,7 +260,7 @@ try {
             $nodeBlockedResult = 'BLOCKED_EACCES_OK'
         } elseif ($LASTEXITCODE -ne 0) {
             $nodeBlockedResult = 'BLOCKED_OTHER_ERR'
-            $warnings.Add('node.exe exited non-zero without an EACCES/EPERM/10013 signature — treat BLOCKED_OTHER_ERR cautiously.')
+            $warnings.Add('node.exe exited non-zero without an EACCES/EPERM/10013 signature  -  treat BLOCKED_OTHER_ERR cautiously.')
         } else {
             $nodeBlockedResult = 'LEAK_CONNECTED_FAIL'
         }
@@ -304,7 +304,7 @@ try {
     }
 
     if ($posControlOk -and $positiveControlPackets -eq 0) {
-        $warnings.Add('Positive control TCP connect succeeded but pktmon captured ZERO packets on NIC — capture filter may be broken (IPv6 preference, AV traffic interception, or vSwitch isolation). PASS verdict is WITHHELD.')
+        $warnings.Add('Positive control TCP connect succeeded but pktmon captured ZERO packets on NIC  -  capture filter may be broken (IPv6 preference, AV traffic interception, or vSwitch isolation). PASS verdict is WITHHELD.')
     }
 
     Write-Output '4/5 Collecting firewall profile defaults and building verdict ...'

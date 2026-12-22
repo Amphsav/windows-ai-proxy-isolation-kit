@@ -1,7 +1,11 @@
-# VPN-Guard v2.2 watchdog (config-driven, v2.2-turnkey-safe).
+# VPN-Guard v2.4 watchdog (config-driven, v2.4-zero-brick).
 # No firewall-event triggers (no EventID 2071/2073). Never sets DefaultOutboundAction=Block.
 # On Circuit-Breaker trip (3 failed restarts), stops the dead tunnel so Wi-Fi/Edge stay alive
 # while AIBlock rules keep AI+Chrome 100% locked against native ISP leaks, then retries in 15 min.
+# v2.4: a dead 0.0.0.0/0 tunnel blinds NlaSvc (HasInternet=false). NEVER skip fail-count
+# while a physical gateway is present. Only skip fail-count when there is NO physical
+# gateway (Wi-Fi down / airplane mode), and then stop the dead tunnel so reconnecting
+# to a captive portal is not blackholed by WFP.
 
 param(
     [switch]$OnBoot,
@@ -29,13 +33,17 @@ function Write-GuardText {
 }
 
 function Invoke-WatchdogBody {
-    if ($OnSleep) {
-        Stop-AiProcesses -IncludeChrome -ConfirmKill | Out-Null
-        Write-GuardLog 'vpn-watchdog.log' ('sleep-kill exit=' + $script:LastGuardExit)
+    if (-not (Test-GuardArmed)) {
+        Write-GuardLog 'vpn-watchdog.log' ('skip armed=false onboot=' + [bool]$OnBoot + ' onsleep=' + [bool]$OnSleep)
         return 0
     }
-    if (-not (Test-GuardArmed)) {
-        Write-GuardLog 'vpn-watchdog.log' ('skip armed=false onboot=' + [bool]$OnBoot)
+    if ($OnSleep) {
+        if (Test-ManualOffFlag) {
+            Write-GuardLog 'vpn-watchdog.log' 'sleep-kill skipped manual-off'
+            return 0
+        }
+        Stop-AiProcesses -IncludeChrome -ConfirmKill | Out-Null
+        Write-GuardLog 'vpn-watchdog.log' ('sleep-kill exit=' + $script:LastGuardExit)
         return 0
     }
     $mutex = Enter-GuardMutex
@@ -48,13 +56,15 @@ function Invoke-WatchdogBody {
         if ($OnBoot) {
             # T-36: preserve user's deliberate "VPN OFF" choice across reboot. If the
             # manual_off.flag was set before shutdown, do NOT clear it and do NOT start
-            # the tunnel — keep AI locked, let Wi-Fi/Edge stay alive. The user re-enables
+            # the tunnel  -  keep AI locked, let Wi-Fi/Edge stay alive. The user re-enables
             # VPN with `vpn-toggle.ps1 ON`.
             if (Test-ManualOffFlag) {
                 if (-not (Test-LocalLaunchBlockFlag)) {
                     try { Disable-LocalBrowserLaunchBlock | Out-Null } catch { }
                 }
-                Write-GuardLog 'vpn-watchdog.log' 'onboot manual-off-preserved'
+                # Enforce manual-off at SCM layer so reboot cannot leave a /0 tunnel running.
+                try { Stop-AwgTunnelService -DisableStartup } catch { }
+                Write-GuardLog 'vpn-watchdog.log' 'onboot manual-off-enforced tunnel-stopped'
                 return 0
             }
             Clear-WatchdogStateFiles
@@ -76,6 +86,10 @@ function Invoke-WatchdogBody {
             if (-not (Test-LocalLaunchBlockFlag)) {
                 try { Disable-LocalBrowserLaunchBlock | Out-Null } catch { }
             }
+            $svcMan = Get-Service -Name $script:TunnelService -ErrorAction SilentlyContinue
+            if (($null -ne $svcMan) -and ($svcMan.Status -eq 'Running')) {
+                try { Stop-AwgTunnelService -DisableStartup } catch { }
+            }
             $existing = @(Get-GuardRuleNames)
             Write-GuardLog 'vpn-watchdog.log' ('manual-off rules=' + $existing.Count + ' hole-preserved')
             return 0
@@ -91,7 +105,7 @@ function Invoke-WatchdogBody {
                 try { Enable-LocalBrowserLaunchBlock | Out-Null; Set-LocalLaunchBlockFlag } catch { }
             }
             Write-GuardText 'fail-count.txt' '0'
-            foreach ($name in @('pause-until.txt', 'tunnel-down-since.txt', 'paused-net-sig.txt')) {
+            foreach ($name in @('pause-until.txt', 'tunnel-down-since.txt', 'paused-net-sig.txt', 'paused-topo-sig.txt')) {
                 $path = Join-Path $script:GuardDir $name
                 if (Test-Path -LiteralPath $path) { Remove-Item -LiteralPath $path -Force -ErrorAction SilentlyContinue }
             }
@@ -129,8 +143,18 @@ function Invoke-WatchdogBody {
             Write-GuardLog 'vpn-watchdog.log' ('tunnel-down ' + $applied)
         }
         $net = Get-PhysicalNetworkState
-        if ((-not $net.HasGateway) -or (-not $net.HasInternet)) {
-            Write-GuardLog 'vpn-watchdog.log' 'no-physical-internet skip-failcount wifi-kept-alive'
+        # RC-1: a dead 0.0.0.0/0 WFP tunnel blinds NlaSvc, so HasInternet is NOT
+        # trustworthy while the tunnel service is still Running. Only skip fail-count
+        # when there is no physical gateway (Wi-Fi disconnected / airplane mode).
+        if (-not $net.HasGateway) {
+            $svcDown = Get-Service -Name $script:TunnelService -ErrorAction SilentlyContinue
+            if (($null -ne $svcDown) -and ($svcDown.Status -eq 'Running')) {
+                try { Stop-AwgTunnelService -DisableStartup } catch { }
+                try { Disable-LocalBrowserLaunchBlock | Out-Null } catch { }
+                Write-GuardLog 'vpn-watchdog.log' 'no-physical-gateway dead-tunnel-stopped ai-locked'
+            } else {
+                Write-GuardLog 'vpn-watchdog.log' 'no-physical-gateway ai-locked'
+            }
             return 0
         }
         $pauseRaw = Read-GuardText 'pause-until.txt'
@@ -138,7 +162,11 @@ function Invoke-WatchdogBody {
             try {
                 $pauseUntil = [datetime]::Parse($pauseRaw)
                 if ($pauseUntil -gt $now) {
-                    $pausedSig = Read-GuardText 'paused-net-sig.txt'
+                    # Circuit is open: the dead tunnel was already stopped, so physical
+                    # TopologySig (Adapter|Gateway, NO NLA status) and HasInternet are trustworthy.
+                    # Only reset early when the physical network TOPOLOGY actually changed
+                    # (e.g. switched Wi-Fi/hotspot) AND the new network is stable with live Internet.
+                    $pausedTopo = Read-GuardText 'paused-topo-sig.txt'
                     $resetRaw = Read-GuardText 'last-pause-reset.txt'
                     $cooldownOk = $true
                     if (-not [string]::IsNullOrWhiteSpace($resetRaw)) {
@@ -147,23 +175,25 @@ function Invoke-WatchdogBody {
                             if (((Get-Date) - $resetAt).TotalSeconds -lt 180) { $cooldownOk = $false }
                         } catch { $cooldownOk = $false }
                     }
-                    $sig = [string]$net.Signature
-                    if (($sig.Length -gt 0) -and ($sig -ne $pausedSig) -and $cooldownOk) {
+                    $topoSig = [string]$net.TopologySig
+                    if (($topoSig.Length -gt 0) -and ($topoSig -ne $pausedTopo) -and $cooldownOk) {
                         Start-Sleep -Seconds 10
                         $net2 = Get-PhysicalNetworkState
                         Start-Sleep -Seconds 10
                         $net3 = Get-PhysicalNetworkState
-                        $stable = $net2.HasGateway -and $net2.HasInternet -and ([string]$net2.Signature -eq $sig) -and $net3.HasGateway -and $net3.HasInternet -and ([string]$net3.Signature -eq $sig)
-                        if ($stable) {
-                            foreach ($resetName in @('pause-until.txt', 'paused-net-sig.txt')) {
+                        $stableGw = $net.HasGateway -and $net2.HasGateway -and $net3.HasGateway
+                        $stableTopo = ([string]$net2.TopologySig -eq $topoSig) -and ([string]$net3.TopologySig -eq $topoSig)
+                        $liveInet = $net2.HasInternet -and $net3.HasInternet
+                        if ($stableGw -and $stableTopo -and $liveInet) {
+                            foreach ($resetName in @('pause-until.txt', 'paused-net-sig.txt', 'paused-topo-sig.txt')) {
                                 $resetPath = Join-Path $script:GuardDir $resetName
                                 if (Test-Path -LiteralPath $resetPath) { Remove-Item -LiteralPath $resetPath -Force -ErrorAction SilentlyContinue }
                             }
                             Write-GuardText 'fail-count.txt' '0'
                             Write-GuardText 'last-pause-reset.txt' (Get-Date).ToString('o')
-                            Write-GuardLog 'vpn-watchdog.log' ('circuit-reset-new-stable-network sig=' + $sig)
+                            Write-GuardLog 'vpn-watchdog.log' ('circuit-reset-new-stable-network topo=' + $topoSig)
                         } else {
-                            Write-GuardLog 'vpn-watchdog.log' 'circuit-open new-network-unstable wifi-kept-alive'
+                            Write-GuardLog 'vpn-watchdog.log' 'circuit-open new-network-not-ready wifi-kept-alive'
                             return 0
                         }
                     } else {
@@ -177,17 +207,21 @@ function Invoke-WatchdogBody {
         $countRaw = Read-GuardText 'fail-count.txt'
         if ($countRaw -match '^\d+$') { $count = [int]$countRaw }
         if ($count -ge 3) {
-            $until = $now.AddMinutes(15)
-            Write-GuardText 'pause-until.txt' $until.ToString('o')
-            Write-GuardText 'paused-net-sig.txt' ([string]$net.Signature)
-            Write-GuardText 'fail-count.txt' '0'
-            try { Stop-AwgTunnelService } catch { }
+            # Stop the dead tunnel FIRST so availability teardown cannot be blocked by disk/log write errors.
+            try { Stop-AwgTunnelService -DisableStartup } catch { }
             try { Disable-LocalBrowserLaunchBlock | Out-Null } catch { }
-            Write-GuardLog 'vpn-watchdog.log' ('circuit-paused-15m dead-tunnel-stopped wifi-alive ai-locked sig=' + [string]$net.Signature)
+            try { Clear-DnsClientCache -ErrorAction SilentlyContinue } catch { }
+            $until = $now.AddMinutes(15)
+            try { Write-GuardText 'pause-until.txt' $until.ToString('o') } catch { }
+            try { Write-GuardText 'paused-net-sig.txt' ([string]$net.Signature) } catch { }
+            try { Write-GuardText 'paused-topo-sig.txt' ([string]$net.TopologySig) } catch { }
+            try { Write-GuardText 'fail-count.txt' '0' } catch { }
+            Write-GuardLog 'vpn-watchdog.log' ('circuit-paused-15m dead-tunnel-stopped wifi-alive ai-locked topo=' + [string]$net.TopologySig)
             return 0
         }
         $count++
         Write-GuardText 'fail-count.txt' ([string]$count)
+        try { Clear-DnsClientCache -ErrorAction SilentlyContinue } catch { }
         $svc = Get-Service -Name $script:TunnelService -ErrorAction SilentlyContinue
         if ($svc -and ($svc.Status -eq 'Running')) {
             Restart-AwgTunnelService

@@ -112,11 +112,11 @@ function Get-AuthenticodeVerdict {
                 $entry.status = 'OK_SIGNED_BY_ANTHROPIC'
             } else {
                 $entry.status = 'WARN_SIGNED_OTHER'
-                $entry.note   = 'Valid signature but signer is not Anthropic — review subject.'
+                $entry.note   = 'Valid signature but signer is not Anthropic  -  review subject.'
             }
         }
         'NotSigned'       { $entry.status = 'FAIL_UNSIGNED'; $entry.note = 'Binary carries no Authenticode signature.' }
-        'HashMismatch'    { $entry.status = 'FAIL_INVALID';  $entry.note = 'Signature hash mismatch — binary tampered after signing.' }
+        'HashMismatch'    { $entry.status = 'FAIL_INVALID';  $entry.note = 'Signature hash mismatch  -  binary tampered after signing.' }
         'NotTrusted'      { $entry.status = 'FAIL_INVALID';  $entry.note = 'Signer certificate chain not trusted by this machine.' }
         'UnknownError'    { $entry.status = 'FAIL_INVALID';  $entry.note = 'Unknown signature verification error.' }
         'Incompatible'    { $entry.status = 'FAIL_INVALID';  $entry.note = 'File format does not support Authenticode.' }

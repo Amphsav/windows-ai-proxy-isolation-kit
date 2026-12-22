@@ -1,7 +1,12 @@
-﻿# VPN-Guard v2 Windows 10/11 OS Hygiene Hardening Script
+# VPN-Guard v2 Windows 10/11 OS Hygiene Hardening Script
 # Closes OS-level geo/network leak vectors without breaking Windows networking:
 #   - DisableIPv6           : Unbinds ms_tcpip6 on active physical NICs + disables Teredo/6to4/ISATAP
-#   - SetDnsCloudflare      : Sets 1.1.1.1 / 1.0.0.1 on physical NICs (no ISP DNS, no Google 8.8.8.8 ECS)
+#   - SetDnsCloudflare      : OPT-IN. Sets 1.1.1.1 / 1.0.0.1 on physical NICs.
+#     WHY DHCP IS THE -All DEFAULT: inside the VPN tunnel, tunnel DNS + SMHNR=1 + DoH=off
+#     already prevent DNS leaks. Hardcoding 1.1.1.1 on physical Wi-Fi/Ethernet breaks
+#     captive portals and ISPs that block UDP/53 to 1.1.1.1. Pass -SetDnsCloudflare
+#     only when the operator explicitly wants it and the ISP allows UDP/53 to 1.1.1.1.
+#   - UseDhcpWifiDns        : Reset physical NIC IPv4 DNS to automatic DHCP (safe default under -All).
 #   - DisableSMHNR          : Sets DisableSmartNameResolution = 1 (closes parallel DNS leak)
 #   - Timezone / GeoId      : Matches OS timezone & GeoId to your VPN exit (disables tzautoupdate, keeps W32Time)
 #   - DisableLocation       : Disables lfsvc + sets 4 Location ConsentStore roots to Deny (blocks Wi-Fi BSSID geo)
@@ -62,6 +67,7 @@ function Test-ClaudeTimeMcp {
     $probes = @(
         (Join-Path $env:APPDATA 'Claude\claude_desktop_config.json'),
         (Join-Path $env:LOCALAPPDATA 'Packages\Claude_pzs8sxrjxfjjc\LocalCache\Roaming\Claude\claude_desktop_config.json'),
+        (Join-Path $env:LOCALAPPDATA 'Claude-Data\claude_pzs8sxrjxfjjc\claude_desktop_config.json'),
         (Join-Path $env:USERPROFILE '.claude.json')
     )
     $warned = $false
@@ -82,7 +88,7 @@ function Test-ClaudeTimeMcp {
 }
 
 function Test-ClaudeEnvTraps {
-    # T-04: warn on "ловушка нуля" — Anthropic's env vars
+    # T-04: warn on "zero trap"  -  Anthropic's env vars
     # (CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC, DISABLE_TELEMETRY, DISABLE_ERROR_REPORTING,
     # DO_NOT_TRACK) activate the DISABLE on ANY non-empty value, so a human-intuitive
     # "0" or "false" is read as DISABLED, not ENABLED. To re-enable telemetry the user
@@ -107,7 +113,11 @@ Test-ClaudeTimeMcp
 
 if ($All) {
     $DisableIPv6 = $true
-    $SetDnsCloudflare = $true
+    # Safe v2.4 default under -All: PRESERVE existing working physical NIC DNS!
+    # Do NOT force 1.1.1.1 (breaks ISPs/captive portals blocking UDP/53 to 1.1.1.1) and
+    # do NOT blindly wipe a user's required static DNS unless -UseDhcpWifiDns is explicitly passed.
+    if (-not $PSBoundParameters.ContainsKey('SetDnsCloudflare')) { $SetDnsCloudflare = $false }
+    if (-not $PSBoundParameters.ContainsKey('UseDhcpWifiDns')) { $UseDhcpWifiDns = $false }
     $DisableSMHNR = $true
     $DisableLocation = $true
     $DisableStandbyNetwork = $true
@@ -138,17 +148,91 @@ function Set-RegStringSafe {
     New-ItemProperty -Path $Path -Name $Name -Value $Value -PropertyType String -Force | Out-Null
 }
 
-# Physical adapters only (never touch VPN/WireGuard/AmneziaWG/Hyper-V/Loopback)
+# Physical adapters only (never touch VPN/WireGuard/AmneziaWG/Hyper-V/Loopback/virtual)
+$script:VirtualAdapterPattern = 'WireGuard|Amnezia|Wintun|TAP|Hyper-V|vEthernet|WSL|Loopback|Bluetooth|VMware|VirtualBox|sing-box|wgpia|Tailscale|ZeroTier|NordLynx|Proton|OpenVPN'
 $physNics = @(Get-NetAdapter -Physical -ErrorAction SilentlyContinue | Where-Object {
-    $_.InterfaceDescription -notmatch 'WireGuard|Amnezia|Wintun|TAP|Hyper-V|Loopback|Bluetooth'
+    ($_.Name -notmatch $script:VirtualAdapterPattern) -and
+    ($_.InterfaceDescription -notmatch $script:VirtualAdapterPattern)
 })
 
-# 1. IPv6 + Transition Tunnels
-if ($DisableIPv6) {
+function Save-PreHygieneSnapshot {
+    $backupRoot = 'C:\ProgramData\VPN-Guard\backups'
+    $stamp = Get-Date -Format 'yyyyMMdd-HHmmss'
+    $outPath = Join-Path $backupRoot ('pre-hygiene-' + $stamp + '.json')
+    if (-not (Test-Path -LiteralPath $backupRoot)) {
+        New-Item -ItemType Directory -Path $backupRoot -Force | Out-Null
+    }
+    $nicRows = New-Object System.Collections.Generic.List[object]
     foreach ($nic in $physNics) {
+        $dns = @()
+        try {
+            $dnsObj = Get-DnsClientServerAddress -InterfaceIndex $nic.ifIndex -AddressFamily IPv4 -ErrorAction SilentlyContinue
+            if ($null -ne $dnsObj) { $dns = @($dnsObj.ServerAddresses) }
+        } catch { }
+        $v6 = $null
+        try {
+            $bind = Get-NetAdapterBinding -Name $nic.Name -ComponentID 'ms_tcpip6' -ErrorAction SilentlyContinue
+            if ($null -ne $bind) { $v6 = [bool]$bind.Enabled }
+        } catch { }
+        $nicRows.Add([pscustomobject]@{
+            Name = [string]$nic.Name
+            InterfaceDescription = [string]$nic.InterfaceDescription
+            Status = [string]$nic.Status
+            DnsServers = $dns
+            MsTcpip6Enabled = $v6
+        }) | Out-Null
+    }
+    $tzId = ''
+    $geo = 0
+    try { $tzId = [string](Get-TimeZone).Id } catch { }
+    try { $geo = [int](Get-WinHomeLocation).GeoId } catch { }
+    $svcRows = New-Object System.Collections.Generic.List[object]
+    foreach ($svcName in @('lfsvc', 'tzautoupdate')) {
+        $svc = Get-Service -Name $svcName -ErrorAction SilentlyContinue
+        if ($null -eq $svc) {
+            $svcRows.Add([pscustomobject]@{ Name = $svcName; Status = 'Missing'; StartType = '' }) | Out-Null
+        } else {
+            $svcRows.Add([pscustomobject]@{ Name = $svcName; Status = [string]$svc.Status; StartType = [string]$svc.StartType }) | Out-Null
+        }
+    }
+    $snap = [pscustomobject]@{
+        Timestamp = (Get-Date).ToString('o')
+        Timezone = $tzId
+        GeoId = $geo
+        Nics = @($nicRows)
+        Services = @($svcRows)
+    }
+    $json = $snap | ConvertTo-Json -Depth 6
+    $utf8 = New-Object System.Text.UTF8Encoding $false
+    [System.IO.File]::WriteAllText($outPath, $json, $utf8)
+    Write-Output ('PRE_HYGIENE_SNAPSHOT=' + $outPath)
+}
+
+if (-not $DryRun) {
+    try { Save-PreHygieneSnapshot } catch { Write-Warning ('pre-hygiene snapshot failed: ' + $_.Exception.Message) }
+}
+
+# 1. IPv6 + Transition Tunnels (skip unbinding ms_tcpip6 on IPv6-only/DS-Lite NICs with no IPv4 gateway!)
+if ($DisableIPv6) {
+    $unboundAny = $false
+    foreach ($nic in $physNics) {
+        $hasV4Gw = $false
+        try {
+            $cfg = Get-NetIPConfiguration -InterfaceIndex $nic.ifIndex -ErrorAction SilentlyContinue
+            if (($null -ne $cfg) -and ($null -ne $cfg.IPv4DefaultGateway)) {
+                foreach ($gw in @($cfg.IPv4DefaultGateway)) {
+                    if (-not [string]::IsNullOrWhiteSpace([string]$gw.NextHop)) { $hasV4Gw = $true; break }
+                }
+            }
+        } catch { }
+        if (($nic.Status -eq 'Up') -and (-not $hasV4Gw)) {
+            Step-Log 'IPV6' ('SKIP ms_tcpip6 unbind on "' + $nic.Name + '" (no IPv4 default gateway - IPv6-only/DS-Lite protection; WFP 7-prefix AIBlock still protects AI apps)')
+            continue
+        }
         Step-Log 'IPV6' ('Disable ms_tcpip6 on adapter "' + $nic.Name + '"')
         if (-not $DryRun) {
             Disable-NetAdapterBinding -Name $nic.Name -ComponentID ms_tcpip6 -ErrorAction SilentlyContinue | Out-Null
+            $unboundAny = $true
         }
     }
     Step-Log 'IPV6' 'Disable Teredo, 6to4, ISATAP transition tunnels'
@@ -156,10 +240,49 @@ if ($DisableIPv6) {
         Set-NetTeredoConfiguration -Type Disabled -ErrorAction SilentlyContinue | Out-Null
         Set-Net6to4Configuration -State Disabled -ErrorAction SilentlyContinue | Out-Null
         Set-NetIsatapConfiguration -State Disabled -ErrorAction SilentlyContinue | Out-Null
+        # Unbinding ms_tcpip6 briefly bounces physical NICs. Wait up to 15s for physical
+        # IPv4 gateway recovery, flush DNS, and verify live tunnel reachability (not merely
+        # adapter Up) before restarting a stalled tunnel service.
+        if ($unboundAny) {
+            $gwDeadline = (Get-Date).AddSeconds(15)
+            while ((Get-Date) -lt $gwDeadline) {
+                $gwBack = $false
+                foreach ($nic in $physNics) {
+                    $c2 = Get-NetIPConfiguration -InterfaceIndex $nic.ifIndex -ErrorAction SilentlyContinue
+                    if (($null -ne $c2) -and ($null -ne $c2.IPv4DefaultGateway)) { $gwBack = $true; break }
+                }
+                if ($gwBack) { break }
+                Start-Sleep -Seconds 1
+            }
+            Start-Sleep -Seconds 2
+            try { Clear-DnsClientCache -ErrorAction SilentlyContinue } catch { }
+            $tunSvcs = @(Get-Service -ErrorAction SilentlyContinue | Where-Object {
+                ($_.Name -like 'AmneziaWGTunnel$*') -or ($_.Name -like 'WireGuardTunnel$*') -or ($_.Name -eq 'sing-box')
+            })
+            $runningTun = @($tunSvcs | Where-Object { $_.Status -eq 'Running' })
+            if ($runningTun.Count -gt 0) {
+                $curlExe = Join-Path $env:SystemRoot 'System32\curl.exe'
+                $liveOk = $false
+                if (Test-Path -LiteralPath $curlExe) {
+                    try {
+                        $cp = Start-Process -FilePath $curlExe -ArgumentList @('--noproxy','*','-4','--max-time','6','-sI','https://www.cloudflare.com/cdn-cgi/trace') -Wait -PassThru -WindowStyle Hidden
+                        if ($cp.ExitCode -eq 0) { $liveOk = $true }
+                    } catch { }
+                }
+                if (-not $liveOk) {
+                    foreach ($svc in $runningTun) {
+                        Step-Log 'TUNNEL' ('restarting ' + $svc.Name + ' after ms_tcpip6 bounce (connectivity probe stalled)')
+                        try { Restart-Service -Name $svc.Name -Force -ErrorAction SilentlyContinue } catch { }
+                    }
+                } else {
+                    Step-Log 'TUNNEL' 'post-ipv6-unbind live connectivity verified OK'
+                }
+            }
+        }
     }
 }
 
-# 2. Physical NIC DNS: DHCP (best for hotel Wi-Fi/captive portals/hotspots) or Cloudflare 1.1.1.1 / 1.0.0.1
+# 2. Physical NIC DNS: preserved by default under -All; opt-in -UseDhcpWifiDns or -SetDnsCloudflare (pre-probed!)
 if ($UseDhcpWifiDns) {
     foreach ($nic in $physNics) {
         Step-Log 'DNS' ('Reset IPv4 DNS to automatic DHCP on "' + $nic.Name + '" (tunnel DNS + SMHNR=1 + DoH=off still enforce VPN DNS inside tunnel)')
@@ -169,13 +292,32 @@ if ($UseDhcpWifiDns) {
     }
     if (-not $DryRun) { Clear-DnsClientCache -ErrorAction SilentlyContinue }
 } elseif ($SetDnsCloudflare) {
-    foreach ($nic in $physNics) {
-        Step-Log 'DNS' ('Set IPv4 DNS 1.1.1.1, 1.0.0.1 on "' + $nic.Name + '"')
-        if (-not $DryRun) {
-            Set-DnsClientServerAddress -InterfaceIndex $nic.ifIndex -ServerAddresses @('1.1.1.1', '1.0.0.1') -ErrorAction SilentlyContinue
-        }
+    $cf53Ok = $true
+    if (-not $DryRun) {
+        $cf53Ok = $false
+        try {
+            $tcp = New-Object System.Net.Sockets.TcpClient
+            $iar = $tcp.BeginConnect('1.1.1.1', 53, $null, $null)
+            if ($iar.AsyncWaitHandle.WaitOne(3000, $false)) {
+                $tcp.EndConnect($iar)
+                $cf53Ok = $true
+            }
+            $tcp.Dispose()
+        } catch { $cf53Ok = $false }
     }
-    if (-not $DryRun) { Clear-DnsClientCache -ErrorAction SilentlyContinue }
+    if (-not $cf53Ok) {
+        Write-Warning 'DNS SKIPPED: 1.1.1.1:53 is unreachable on this ISP/network. Keeping existing physical NIC DNS to prevent DNS lockout.'
+    } else {
+        foreach ($nic in $physNics) {
+            Step-Log 'DNS' ('Set IPv4 DNS 1.1.1.1, 1.0.0.1 on "' + $nic.Name + '"')
+            if (-not $DryRun) {
+                Set-DnsClientServerAddress -InterfaceIndex $nic.ifIndex -ServerAddresses @('1.1.1.1', '1.0.0.1') -ErrorAction SilentlyContinue
+            }
+        }
+        if (-not $DryRun) { Clear-DnsClientCache -ErrorAction SilentlyContinue }
+    }
+} else {
+    Step-Log 'DNS' 'Preserving existing physical NIC DNS (safe default; pass -UseDhcpWifiDns or -SetDnsCloudflare to change)'
 }
 
 # 3. Close Windows SMHNR (Smart Multi-Homed Name Resolution parallel DNS leak)

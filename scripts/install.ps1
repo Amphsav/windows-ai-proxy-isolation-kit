@@ -1,13 +1,14 @@
-﻿# VPN-Guard v2 Turnkey Installer (Variant B — Non-Bricking App-Scoped Kill Switch)
+# VPN-Guard v2.4 Turnkey Installer (Variant B - Non-Bricking App-Scoped Kill Switch)
 # Takes ANY WireGuard or AmneziaWG .conf file and safely configures:
+#   0. Windows System Restore Point + pre-install snapshot + Desktop EMERGENCY RESTORE INTERNET shortcut
 #   1. Admin-protected C:\ProgramData\VPN-Guard\ with locked .conf ACL (SYSTEM + Administrators only)
 #   2. Generated config.psd1 (TunnelClient, TunnelAdapter, TunnelIp, ExpectedLoc, etc.)
 #   3. Windows tunnel service (AmneziaWG 3.x or official WireGuard) + sc failure auto-restart
 #   4. Live exit country verification via https://www.cloudflare.com/cdn-cgi/trace (--noproxy * -4)
 #   5. phase4.ready latch (created ONLY after live exit matches ExpectedLoc!)
 #   6. Firewall ProbeSyntax + App-Scoped LockTunnel rules (DefaultOutboundAction STAYS Allow!)
-#   7. Scheduled tasks (Boot, Watchdog, SleepKill — NO firewall EventID 2071/2073 triggers)
-#   8. Safe Desktop shortcuts (pointing to Admin-protected C:\ProgramData\VPN-Guard\*.cmd — zero EoP)
+#   7. Scheduled tasks (Boot, Watchdog, SleepKill  -  NO firewall EventID 2071/2073 triggers)
+#   8. Safe Desktop shortcuts (pointing to Admin-protected C:\ProgramData\VPN-Guard\*.cmd  -  zero EoP)
 #
 # Usage (Run PowerShell as Administrator):
 #   powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\scripts\install.ps1 `
@@ -63,6 +64,8 @@ param(
 
     [switch]$SkipTasks,
     [switch]$SkipShortcuts,
+    [switch]$SkipRestorePoint,
+    [switch]$NoAutoKeepalive,
     [switch]$DryRun,
 
     # T-54: run clean-claude-state.ps1 -Execute -SkipConfirmation BEFORE the install starts.
@@ -243,7 +246,7 @@ if (-not $hasFullRouteV4) {
     Write-Warning 'AllowedIPs does NOT contain 0.0.0.0/0 (split-tunnel detected!). For full AI leak protection, set AllowedIPs = 0.0.0.0/0, ::/0.'
 }
 if (-not $hasAwgObfuscation) {
-    Write-Warning 'Config has NO AmneziaWG obfuscation parameters (Jc/S1/S2/H1..H4) — this is plain WireGuard. Target AI platforms cannot see the WG handshake, but strict ISP DPI may detect/throttle plain WireGuard.'
+    Write-Warning 'Config has NO AmneziaWG obfuscation parameters (Jc/S1/S2/H1..H4)  -  this is plain WireGuard. Target AI platforms cannot see the WG handshake, but strict ISP DPI may detect/throttle plain WireGuard.'
 }
 if (-not $hasKeepalive) {
     Write-Warning 'T-30: [Peer] has NO PersistentKeepalive. Without it the WG handshake may idle past the watchdog threshold (300s) and trigger an unnecessary tunnel restart. Add "PersistentKeepalive = 25" to your .conf [Peer] section.'
@@ -251,7 +254,7 @@ if (-not $hasKeepalive) {
     Write-Warning ('T-30: PersistentKeepalive=' + $keepaliveSec + ' is outside the recommended 15-60s range. Watchdog may still restart a healthy tunnel. Recommended: PersistentKeepalive = 25.')
 }
 
-# 2. Detect VPN client binary (AmneziaWG vs WireGuard vs sing-box) — T-07
+# 2. Detect VPN client binary (AmneziaWG vs WireGuard vs sing-box)  -  T-07
 $awgGui = Join-Path $env:ProgramFiles 'AmneziaWG\amneziawg.exe'
 $wgGui  = Join-Path $env:ProgramFiles 'WireGuard\wireguard.exe'
 $sbExe  = Join-Path $env:ProgramFiles 'sing-box\sing-box.exe'
@@ -306,6 +309,20 @@ if ($resolvedClient -eq 'SingBox') {
 Write-Output ('CLIENT_RESOLVED: ' + $resolvedClient + ' | Service=' + $tunnelSvc + ' | TargetDir=' + $GuardDir)
 
 if ($DryRun) {
+    Write-Output '=== STEP 0 preview (Windows System Restore Point + Emergency Rescue staging) ==='
+    $rpPreview = Join-Path $PSScriptRoot 'create-restore-point.ps1'
+    if (Test-Path -LiteralPath $rpPreview) {
+        & powershell.exe -NoProfile -ExecutionPolicy Bypass -File $rpPreview -GuardDir $GuardDir -DryRun
+    } else {
+        Write-Warning 'create-restore-point.ps1 not found beside install.ps1'
+    }
+    Write-Output 'DRY_RUN: would copy emergency-restore-internet.ps1 + emergency-restore-internet.cmd into GuardDir'
+    if (-not $SkipShortcuts) {
+        Write-Output 'DRY_RUN: would create Desktop shortcut EMERGENCY RESTORE INTERNET.lnk'
+    }
+    if ((-not $hasKeepalive) -and (-not $NoAutoKeepalive)) {
+        Write-Output 'DRY_RUN: would append PersistentKeepalive = 25 to the GuardDir copy of .conf (never the source file)'
+    }
     Write-Output 'DRY_RUN_OK: Config and VPN client validated. Re-run without -DryRun as Administrator to install.'
     exit 0
 }
@@ -319,8 +336,61 @@ if (-not (Test-Path -LiteralPath $logDir)) {
     New-Item -ItemType Directory -Path $logDir -Force | Out-Null
 }
 
-# Copy core PowerShell scripts from repo scripts\ folder
+# STEP 0 (BEFORE tunnel service or firewall): stage the 1-click rescue button and
+# create a Windows System Restore Point so a mid-install failure is recoverable.
 $srcDir = $PSScriptRoot
+$emergPs1Src = Join-Path $srcDir 'emergency-restore-internet.ps1'
+$emergCmdBtn = Join-Path (Join-Path $srcDir 'buttons') 'emergency-restore-internet.cmd'
+$emergCmdRoot = Join-Path (Split-Path -Parent $srcDir) 'EMERGENCY-RESTORE-INTERNET.cmd'
+$utf8NoBom = New-Object System.Text.UTF8Encoding $false
+if (Test-Path -LiteralPath $emergPs1Src) {
+    Copy-Item -LiteralPath $emergPs1Src -Destination (Join-Path $GuardDir 'emergency-restore-internet.ps1') -Force
+}
+$cmdSrc = $null
+if (Test-Path -LiteralPath $emergCmdRoot) { $cmdSrc = $emergCmdRoot }
+elseif (Test-Path -LiteralPath $emergCmdBtn) { $cmdSrc = $emergCmdBtn }
+if ($null -ne $cmdSrc) {
+    $rawEmergCmd = [System.IO.File]::ReadAllText($cmdSrc)
+    $patchedEmergCmd = $rawEmergCmd.Replace('C:\ProgramData\VPN-Guard', $GuardDir)
+    [System.IO.File]::WriteAllText((Join-Path $GuardDir 'emergency-restore-internet.cmd'), $patchedEmergCmd, $utf8NoBom)
+    [System.IO.File]::WriteAllText((Join-Path $GuardDir 'EMERGENCY-RESTORE-INTERNET.cmd'), $patchedEmergCmd, $utf8NoBom)
+}
+if (-not $SkipShortcuts) {
+    try {
+        $desktop0 = [Environment]::GetFolderPath('Desktop')
+        $emergTarget = Join-Path $GuardDir 'emergency-restore-internet.cmd'
+        if ((-not [string]::IsNullOrWhiteSpace($desktop0)) -and (Test-Path -LiteralPath $desktop0) -and (Test-Path -LiteralPath $emergTarget)) {
+            $ws0 = New-Object -ComObject WScript.Shell
+            $lnk0 = $ws0.CreateShortcut((Join-Path $desktop0 'EMERGENCY RESTORE INTERNET.lnk'))
+            $lnk0.TargetPath = $emergTarget
+            $lnk0.WorkingDirectory = $GuardDir
+            $lnk0.Description = 'One-click restore of Windows internet (stops dead tunnel, removes VPN-Guard rules, DHCP DNS)'
+            $lnk0.Save()
+            Write-Output ('STEP0_SHORTCUT: ' + (Join-Path $desktop0 'EMERGENCY RESTORE INTERNET.lnk'))
+        }
+    } catch {
+        Write-Warning ('STEP0 shortcut failed: ' + $_.Exception.Message)
+    }
+}
+if (-not $SkipRestorePoint) {
+    $rpScript = Join-Path $srcDir 'create-restore-point.ps1'
+    if (Test-Path -LiteralPath $rpScript) {
+        Write-Output 'STEP0: create-restore-point.ps1'
+        $rpOut = & powershell.exe -NoProfile -ExecutionPolicy Bypass -File $rpScript -GuardDir $GuardDir 2>&1
+        $rpExit = $LASTEXITCODE
+        foreach ($line in @($rpOut)) { Write-Output ([string]$line) }
+        $rpText = ($rpOut -join "`n")
+        if (($rpExit -ne 0) -or ($rpText -match 'RESTORE_POINT_WARN')) {
+            Write-Warning 'STEP0 WARNING: Windows System Restore Point was NOT confirmed automatically! Create one manually BEFORE trusting major changes: Win+R -> sysdm.cpl -> System Protection -> Configure -> Turn on -> Create. (If you use BitLocker, also save your 48-digit recovery key from https://aka.ms/myrecoverykey for WinRE.)'
+        }
+    } else {
+        Write-Warning 'STEP0: create-restore-point.ps1 not found; create a restore point manually (Win+R -> sysdm.cpl -> System Protection -> Create).'
+    }
+} else {
+    Write-Output 'STEP0: skipped (-SkipRestorePoint)'
+}
+
+# Copy core PowerShell scripts from repo scripts\ folder
 $coreScripts = @(
     'VPNGuard-Common.ps1',
     'firewall-policy.ps1',
@@ -334,7 +404,9 @@ $coreScripts = @(
     # T-12-II: pre-launch IP guard sidecar (R032 shipped the script, this line copies it
     # to GuardDir so the two Claude wrappers in buttons/ can dot-source VPNGuard-Common.ps1
     # and probe the tunnel BEFORE launch. Non-Admin, read-only probe.
-    'pre-launch-ip-guard.ps1'
+    'pre-launch-ip-guard.ps1',
+    'create-restore-point.ps1',
+    'emergency-restore-internet.ps1'
 )
 foreach ($file in $coreScripts) {
     $src = Join-Path $srcDir $file
@@ -347,11 +419,11 @@ foreach ($file in $coreScripts) {
 # T-12-II: 'claude-cli-guarded.cmd' and 'claude-desktop-guarded.cmd' are the two new
 # pre-launch guard wrappers. They reference pre-launch-ip-guard.ps1 via %~dp0 (relative
 # to the wrapper location at runtime), and their error banners reference the sidecar's
-# fixed log/JSON paths under C:\ProgramData\VPN-Guard\ — patched below via the same
+# fixed log/JSON paths under C:\ProgramData\VPN-Guard\  -  patched below via the same
 # Text.Replace that the existing buttons use, so a custom -GuardDir still works.
 $btnDir = Join-Path $srcDir 'buttons'
 if (Test-Path -LiteralPath $btnDir) {
-    foreach ($cmd in @('vpn-on.cmd', 'vpn-off.cmd', 'vpn-rollback-emergency.cmd', 'claude-cli-guarded.cmd', 'claude-desktop-guarded.cmd')) {
+    foreach ($cmd in @('vpn-on.cmd', 'vpn-off.cmd', 'vpn-rollback-emergency.cmd', 'claude-cli-guarded.cmd', 'claude-desktop-guarded.cmd', 'emergency-restore-internet.cmd')) {
         $srcCmd = Join-Path $btnDir $cmd
         if (Test-Path -LiteralPath $srcCmd) {
             $rawCmd = [System.IO.File]::ReadAllText($srcCmd)
@@ -365,6 +437,40 @@ if (Test-Path -LiteralPath $btnDir) {
 $dstConf = Join-Path $GuardDir ($TunnelName + '.conf')
 if ([System.IO.Path]::GetFullPath($ConfPath).ToLowerInvariant() -ne [System.IO.Path]::GetFullPath($dstConf).ToLowerInvariant()) {
     Copy-Item -LiteralPath $ConfPath -Destination $dstConf -Force
+}
+if ((-not $hasKeepalive) -and (-not $NoAutoKeepalive)) {
+    # Section-aware insertion into [Peer] (never blindly append at EOF in case [Interface] comes last).
+    $srcFull = [System.IO.Path]::GetFullPath($ConfPath).ToLowerInvariant()
+    $dstFull = [System.IO.Path]::GetFullPath($dstConf).ToLowerInvariant()
+    if ($srcFull -eq $dstFull) {
+        try { Copy-Item -LiteralPath $dstConf -Destination ($dstConf + '.pre-keepalive.bak') -Force } catch { }
+    }
+    $dstLines = [System.IO.File]::ReadAllLines($dstConf)
+    $newLines = New-Object System.Collections.Generic.List[string]
+    $inPeer = $false
+    $inserted = $false
+    for ($i = 0; $i -lt $dstLines.Length; $i++) {
+        $ln = $dstLines[$i]
+        $tr = $ln.Trim()
+        if ($tr -match '^\[(.+)\]$') {
+            if ($inPeer -and (-not $inserted)) {
+                $newLines.Add('PersistentKeepalive = 25') | Out-Null
+                $inserted = $true
+            }
+            $inPeer = ($Matches[1].Trim().ToLowerInvariant() -eq 'peer')
+        }
+        $newLines.Add($ln) | Out-Null
+    }
+    if ($inPeer -and (-not $inserted)) {
+        $newLines.Add('PersistentKeepalive = 25') | Out-Null
+        $inserted = $true
+    }
+    if ($inserted) {
+        [System.IO.File]::WriteAllText($dstConf, ([string]::Join("`r`n", @($newLines)) + "`r`n"), (New-Object System.Text.UTF8Encoding $false))
+        Write-Output 'AUTO_KEEPALIVE_ADDED=25'
+    } else {
+        Write-Warning 'AUTO_KEEPALIVE skipped: no [Peer] section found in .conf.'
+    }
 }
 & icacls.exe $dstConf /inheritance:r /grant:r "*S-1-5-18:(F)" "*S-1-5-32-544:(F)" | Out-Null
 if ($LASTEXITCODE -ne 0) {
@@ -409,7 +515,8 @@ $cfgContent = @"
     ExtraBlockedExePaths          = @()
 }
 "@
-[System.IO.File]::WriteAllText((Join-Path $GuardDir 'config.psd1'), $cfgContent, (New-Object System.Text.UTF8Encoding $false))
+# Write config.psd1 with UTF-8 BOM so Windows PowerShell 5.1 reads Cyrillic/Unicode GuardDir cleanly.
+[System.IO.File]::WriteAllText((Join-Path $GuardDir 'config.psd1'), $cfgContent, (New-Object System.Text.UTF8Encoding $true))
 Write-Output ('CONFIG_WRITTEN: ' + (Join-Path $GuardDir 'config.psd1'))
 
 # Dot-source the installed common library
@@ -478,8 +585,13 @@ while ((Get-Date) -lt $deadline) {
 
 if (-not $verified) {
     $pub = if ($null -ne $lastTrace) { Format-TracePublic $lastTrace } else { 'no-trace' }
-    Write-Warning ('EXIT_VERIFICATION_FAILED (' + $pub + ', expected loc=' + $ExpectedLoc + '). Stopping tunnel so Wi-Fi stays alive; Kill Switch was NOT armed.')
-    try { Stop-Service -Name $tunnelSvc -Force -ErrorAction SilentlyContinue } catch { }
+    Write-Warning ('EXIT_VERIFICATION_FAILED (' + $pub + ', expected loc=' + $ExpectedLoc + '). Disabling and stopping tunnel so Wi-Fi stays alive across reboot; Kill Switch was NOT armed.')
+    try { Set-ManualOffFlag } catch { }
+    try { Stop-AwgTunnelService -DisableStartup } catch {
+        try { & sc.exe config $tunnelSvc start= disabled | Out-Null } catch { }
+        try { & sc.exe failure $tunnelSvc reset= 0 actions= "" | Out-Null } catch { }
+        try { Stop-Service -Name $tunnelSvc -Force -NoWait -ErrorAction SilentlyContinue } catch { }
+    }
     exit 1
 }
 
@@ -510,8 +622,16 @@ try {
         if ($LASTEXITCODE -ne 0) { throw 'register-tasks.ps1 -Enable failed' }
     }
 } catch {
-    Write-Warning ('T-40 rollback: a post-arm install step failed; removing phase4.ready so Test-GuardArmed stays false. Error: ' + $_.Exception.Message)
+    Write-Warning ('T-40 rollback: a post-arm install step failed; removing phase4.ready, setting manual_off.flag, disabling+stopping the tunnel, and removing partial VPN-Guard rules so Wi-Fi stays alive across reboot. Error: ' + $_.Exception.Message)
+    try { Set-ManualOffFlag } catch { }
     try { Remove-Item -LiteralPath $readyPath -Force -ErrorAction SilentlyContinue } catch { }
+    try { Stop-AwgTunnelService -DisableStartup } catch {
+        try { & sc.exe config $tunnelSvc start= disabled | Out-Null } catch { }
+        try { & sc.exe failure $tunnelSvc reset= 0 actions= "" | Out-Null } catch { }
+        try { Stop-Service -Name $tunnelSvc -Force -NoWait -ErrorAction SilentlyContinue } catch { }
+    }
+    try { Invoke-RemoveGuardRules | Out-Null } catch { }
+    Write-Warning 'Wi-Fi was kept alive. Tunnel service stopped and disabled (will not restart on reboot). Partial VPN-Guard firewall rules removed. Use the Desktop shortcut EMERGENCY RESTORE INTERNET if anything is still blocked.'
     throw
 }
 
@@ -527,6 +647,7 @@ if (-not $SkipShortcuts) {
             @{ Name = 'VPN ON.lnk'; Target = (Join-Path $GuardDir 'vpn-on.cmd'); Desc = 'Start AI VPN tunnel and verify exit country' },
             @{ Name = 'VPN OFF (Direct IP + Kill AI).lnk'; Target = (Join-Path $GuardDir 'vpn-off.cmd'); Desc = 'Close AI+Chrome (locked) and restore direct Wi-Fi for local sites/Edge' },
             @{ Name = 'VPN EMERGENCY ROLLBACK.lnk'; Target = (Join-Path $GuardDir 'vpn-rollback-emergency.cmd'); Desc = 'Safely remove VPN-Guard rules without touching Windows Firewall defaults' },
+            @{ Name = 'EMERGENCY RESTORE INTERNET.lnk'; Target = (Join-Path $GuardDir 'emergency-restore-internet.cmd'); Desc = 'One-click restore of Windows internet (stops dead tunnel, removes VPN-Guard rules, DHCP DNS)' },
             @{ Name = 'Claude Code (Guarded).lnk'; Target = (Join-Path $GuardDir 'claude-cli-guarded.cmd'); Desc = 'Verify VPN tunnel and exit country BEFORE launching Claude Code CLI' },
             @{ Name = 'Claude Desktop (Guarded).lnk'; Target = (Join-Path $GuardDir 'claude-desktop-guarded.cmd'); Desc = 'Verify VPN tunnel and exit country BEFORE launching Claude Desktop (MSIX)' }
         )
@@ -547,5 +668,7 @@ Write-GuardLog 'install.log' ('INSTALL_OK client=' + $resolvedClient + ' svc=' +
 Write-Output '=== INSTALL_COMPLETE_OK ==='
 Write-Output 'Next recommended steps:'
 Write-Output ('  1. OS Hygiene:   powershell.exe -NoProfile -ExecutionPolicy Bypass -File "' + (Join-Path $GuardDir 'apply-os-hygiene.ps1') + '" -All -Timezone "Eastern Standard Time" -GeoId 244')
+Write-Output '     (DHCP Wi-Fi DNS is now the safe default. Pass -SetDnsCloudflare only if your ISP allows UDP/53 to 1.1.1.1.)'
 Write-Output ('  2. Zero-Leak:    powershell.exe -NoProfile -ExecutionPolicy Bypass -File "' + (Join-Path $GuardDir 'test-zero-leak-pktmon.ps1') + '"')
 Write-Output '  3. Browser check: follow docs\MANUAL-VERIFICATION-GUIDE-RU.md BEFORE opening Claude/ChatGPT.'
+Write-Output '  4. Rescue button: keep EMERGENCY RESTORE INTERNET on the Desktop. If internet dies, double-click it (or run EMERGENCY-RESTORE-INTERNET.cmd).'

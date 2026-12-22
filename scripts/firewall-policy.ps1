@@ -153,10 +153,25 @@ function Get-PiaConnectionState {
     $psi.CreateNoWindow = $true
     $proc = New-Object System.Diagnostics.Process
     $proc.StartInfo = $psi
-    [void]$proc.Start()
-    $text = $proc.StandardOutput.ReadToEnd().Trim()
-    [void]$proc.WaitForExit()
-    return $text
+    try {
+        [void]$proc.Start()
+        $outTask = $proc.StandardOutput.ReadToEndAsync()
+        $errTask = $proc.StandardError.ReadToEndAsync()
+        if (-not $proc.WaitForExit(10000)) {
+            try { $proc.Kill() } catch { }
+            try { [void]$proc.WaitForExit(2000) } catch { }
+            return 'TIMEOUT'
+        }
+        $proc.WaitForExit()
+        $text = ''
+        try { $text = [string]$outTask.GetAwaiter().GetResult() } catch { $text = '' }
+        try { $null = $errTask.GetAwaiter().GetResult() } catch { }
+        return $text.Trim()
+    } catch {
+        return 'ERROR'
+    } finally {
+        try { $proc.Dispose() } catch { }
+    }
 }
 
 function Test-SetupAddressGap {
