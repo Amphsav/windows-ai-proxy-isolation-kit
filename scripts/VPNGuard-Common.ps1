@@ -907,7 +907,7 @@ function Get-AiExeTargets {
 
     foreach ($pkgGlob in @('C:\Program Files\WindowsApps\OpenAI.Codex_*', 'C:\Program Files\WindowsApps\OpenAI.ChatGPT*', 'C:\Program Files\WindowsApps\Claude_*', 'C:\Program Files\WindowsApps\AnthropicPBC.*')) {
         Get-Item -Path $pkgGlob -ErrorAction SilentlyContinue | ForEach-Object {
-            Get-ChildItem -LiteralPath $_.FullName -Recurse -Depth 3 -Filter '*.exe' -File -ErrorAction SilentlyContinue | ForEach-Object {
+            Get-ChildItem -LiteralPath $_.FullName -Recurse -Depth 6 -Filter '*.exe' -File -ErrorAction SilentlyContinue | ForEach-Object {
                 $lk = $_.FullName.ToLowerInvariant()
                 if (-not $seen.ContainsKey($lk)) { $seen[$lk] = $true; $found.Add($_.FullName) | Out-Null }
             }
