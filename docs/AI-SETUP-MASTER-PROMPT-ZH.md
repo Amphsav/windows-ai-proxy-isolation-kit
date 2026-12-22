@@ -1,4 +1,4 @@
-# AI 助手主配置提示词 (v2.4.1)：Windows 10/11 代理/VPN、浏览器角色隔离、杀毒软件检测与应用级 Kill Switch 一键部署
+# AI 助手主配置提示词 (v2.4.3)：Windows 10/11 代理/VPN、浏览器角色隔离、杀毒软件检测与应用级 Kill Switch 一键部署
 
 > 🌐 **语言切换:** [🇺🇸 English](AI-SETUP-MASTER-PROMPT-EN.md) | [🇷🇺 Русский](AI-SETUP-MASTER-PROMPT-RU.md) | **🇨🇳 中文**
 >

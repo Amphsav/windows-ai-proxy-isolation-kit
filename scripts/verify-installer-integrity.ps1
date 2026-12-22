@@ -27,7 +27,11 @@ param(
 $ErrorActionPreference = 'Stop'
 
 if ([string]::IsNullOrWhiteSpace($ReportPath)) {
-    $ReportPath = Join-Path $env:ProgramData 'VPN-Guard\integrity-report.json'
+    if ($PSScriptRoot -and ((Test-Path -LiteralPath (Join-Path $PSScriptRoot 'config.psd1')) -or (Test-Path -LiteralPath (Join-Path $PSScriptRoot 'US-VPN-Guard-Common.ps1')) -or (Test-Path -LiteralPath (Join-Path $PSScriptRoot 'VPNGuard-Common.ps1')))) {
+        $ReportPath = Join-Path $PSScriptRoot 'integrity-report.json'
+    } else {
+        $ReportPath = Join-Path $env:ProgramData 'VPN-Guard\integrity-report.json'
+    }
 }
 
 function Get-ClaudeBinaryCandidates {

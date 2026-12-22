@@ -1,6 +1,6 @@
-> **English Summary:** App-scoped WireGuard and AmneziaWG kill switch (`Variant B`, v2.4.1) for Windows 10/11. Pins AI apps, CLIs, MCP runtimes, and your chosen AI browser strictly to the VPN tunnel without setting a global outbound block, prevents accidental launches of local-only browsers via IFEO `FilterFullPath`, and verifies `0` leaked packets with `pktmon`.
+> **English Summary:** App-scoped WireGuard and AmneziaWG kill switch (`Variant B`, v2.4.3) for Windows 10/11. Pins AI apps, CLIs, MCP runtimes, and your chosen AI browser strictly to the VPN tunnel without setting a global outbound block, prevents accidental launches of local-only browsers via IFEO `FilterFullPath`, and verifies `0` leaked packets with `pktmon`.
 
-# Windows AI Proxy & VPN Egress Isolation Kit (`Variant B` · v2.4.1)
+# Windows AI Proxy & VPN Egress Isolation Kit (`Variant B` · v2.4.3)
 
 <p align="center">
   <a href="README.md">🇺🇸 English</a> &nbsp;|&nbsp;
@@ -12,13 +12,17 @@
   <img src="https://img.shields.io/badge/Platform-Windows%2010%20%2F%2011-0078D6?style=flat-square&logo=windows" alt="Windows 10/11" />
   <img src="https://img.shields.io/badge/PowerShell-5.1%2B-5391FE?style=flat-square&logo=powershell" alt="PowerShell 5.1+" />
   <img src="https://img.shields.io/badge/Tunnel-AmneziaWG%20%7C%20WireGuard-88171A?style=flat-square" alt="AmneziaWG and WireGuard" />
-  <img src="https://img.shields.io/badge/Release-v2.4.1-2EA043?style=flat-square" alt="Release v2.4.1" />
+  <img src="https://img.shields.io/badge/Release-v2.4.3-2EA043?style=flat-square" alt="Release v2.4.3" />
   <img src="https://img.shields.io/badge/License-MIT-blue?style=flat-square" alt="MIT License" />
 </p>
 
 > **Готовый отказоустойчивый App-Scoped Kill Switch для Windows 10/11 (включая Windows 11 Home) поверх AmneziaWG 3.x и WireGuard.** Привязывает ИИ-клиенты (Claude, ChatGPT/Codex, Gemini/Antigravity, OpenCode, Grok, Perplexity Comet), MCP-рантаймы и выбранный ИИ-браузер строго к туннелю (`0` пакетов утечки по `pktmon`), **запрещает случайный запуск локальных браузеров (Firefox / Яндекс)** при включённом прокси через IFEO `FilterFullPath`, закрывает утечки IPv6 / WebRTC / DNS / сна S0 / антивирусного HTTPS MITM и **никогда не «окирпичивает» Wi-Fi и DNS Windows**.
 
 ---
+
+## Что нового в `v2.4.3` (MSIX Depth 6, фикс PS 5.1 и переносимость `$GuardDir`)
+1. **Глубокий скан MSIX (`-Depth 6`):** `VPNGuard-Common.ps1` теперь сканирует MSIX-пакеты (`Claude_*`, `OpenAI.Codex_*` и др.) до глубины 6, автоматически закрывая вложенные MCP-бинари вроде `app.asar.unpacked\resources\github-mcp\github-mcp-server.exe` в WFP Kill Switch.
+2. **Фикс PowerShell 5.1 и переносимость:** исправлена сериализация `.ToArray() | ConvertTo-Json` в `create-restore-point.ps1`, хардкод `C:\ProgramData\VPN-Guard` заменён на автоопределение `$PSScriptRoot`/`$GuardDir`, а `vpn-on`/`vpn-off`/`vpn-rollback-emergency.cmd` переведены на токенную проверку прав (`whoami /groups` + `fltmc`).
 
 ## Что нового в `v2.4.1` (гигиена MCP-коннекторов без следов)
 1. **Чистка Machine PATH:** `apply-os-hygiene.ps1 -StripVpnFromPath` (входит в `-All`) удаляет папки `AmneziaWG` / `WireGuard` из Machine PATH как `REG_EXPAND_SZ`, пишет бэкап неразвёрнутого значения и шлёт `WM_SETTINGCHANGE`. Повторите после MSI-апгрейда. Обёртка `.cmd`, которая ставит `PATH` и делает `start claude:`, **не** чистит MSIX `Claude.exe`.

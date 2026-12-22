@@ -1,4 +1,4 @@
-# 登录 AI 平台前的 Windows 人工深度核查清单 (v2.3 — 通俗图文版)
+# 登录 AI 平台前的 Windows 人工深度核查清单 (v2.4.3 — 通俗图文版)
 
 > 🌐 **语言切换:** [🇺🇸 English](MANUAL-CHECKLIST-EN.md) | [🇷🇺 Русский](MANUAL-CHECKLIST-RU.md) | **🇨🇳 中文**
 >

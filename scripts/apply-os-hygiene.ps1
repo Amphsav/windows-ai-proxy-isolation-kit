@@ -45,8 +45,17 @@ param(
     [switch]$StripVpnFromPath,
     [string]$Timezone = '',
     [int]$GeoId = 0,
+    [string]$GuardDir = '',
     [switch]$DryRun
 )
+
+if ([string]::IsNullOrWhiteSpace($GuardDir)) {
+    if ($PSScriptRoot -and ((Test-Path -LiteralPath (Join-Path $PSScriptRoot 'config.psd1')) -or (Test-Path -LiteralPath (Join-Path $PSScriptRoot 'US-VPN-Guard-Common.ps1')) -or (Test-Path -LiteralPath (Join-Path $PSScriptRoot 'VPNGuard-Common.ps1')))) {
+        $GuardDir = $PSScriptRoot
+    } else {
+        $GuardDir = 'C:\ProgramData\VPN-Guard'
+    }
+}
 
 $ErrorActionPreference = 'Stop'
 
@@ -163,7 +172,7 @@ $physNics = @(Get-NetAdapter -Physical -ErrorAction SilentlyContinue | Where-Obj
 })
 
 function Save-PreHygieneSnapshot {
-    $backupRoot = 'C:\ProgramData\VPN-Guard\backups'
+    $backupRoot = Join-Path $GuardDir 'backups'
     $stamp = Get-Date -Format 'yyyyMMdd-HHmmss'
     $outPath = Join-Path $backupRoot ('pre-hygiene-' + $stamp + '.json')
     if (-not (Test-Path -LiteralPath $backupRoot)) {
@@ -530,7 +539,7 @@ function Invoke-StripVpnFromPath {
     $msg = $msg + ' (REG_EXPAND_SZ / unexpanded %SystemRoot% preserved). ' + $upgradeNote
     Step-Log 'PATH' $msg
     if ($DryRun) { return }
-    $backupRoot = 'C:\ProgramData\VPN-Guard\backups'
+    $backupRoot = Join-Path $GuardDir 'backups'
     $stamp = Get-Date -Format 'yyyyMMdd-HHmmss'
     $backupPath = Join-Path $backupRoot ('pre-path-strip-' + $stamp + '.txt')
     if (-not (Test-Path -LiteralPath $backupRoot)) {

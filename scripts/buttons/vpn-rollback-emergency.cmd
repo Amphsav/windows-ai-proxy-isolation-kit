@@ -1,10 +1,33 @@
 @echo off
-net session >nul 2>&1
-if not %errorlevel%==0 (
-  powershell.exe -NoProfile -ExecutionPolicy Bypass -Command "Start-Process -FilePath '%~f0' -Verb RunAs"
-  exit /b
+setlocal
+rem Token-based Admin check (does not depend on LanmanServer service)
+whoami /groups 2>nul | findstr /i "S-1-5-32-544" >nul 2>&1
+if %errorlevel%==0 (
+  fltmc >nul 2>&1
+  if %errorlevel%==0 goto :ELEVATED
 )
-powershell.exe -NoProfile -ExecutionPolicy Bypass -File "C:\ProgramData\VPN-Guard\rollback.ps1"
+if "%VPNGUARD_ELEVATED%"=="1" (
+  echo ERROR: Administrator elevation was declined or unavailable.
+  echo Right-click this file and choose "Run as administrator".
+  pause
+  exit /b 2
+)
+set "VPNGUARD_ELEVATED=1"
+set "VPNGUARD_SELF=%~f0"
+powershell.exe -NoProfile -ExecutionPolicy Bypass -Command "try { Start-Process -FilePath $env:VPNGUARD_SELF -Verb RunAs -ErrorAction Stop } catch { exit 2 }"
+exit /b %errorlevel%
+
+:ELEVATED
+set "SCRIPT="
+if exist "%~dp0rollback.ps1" set "SCRIPT=%~dp0rollback.ps1"
+if not defined SCRIPT if exist "%~dp0..\rollback.ps1" set "SCRIPT=%~dp0..\rollback.ps1"
+if not defined SCRIPT if exist "C:\ProgramData\VPN-Guard\rollback.ps1" set "SCRIPT=C:\ProgramData\VPN-Guard\rollback.ps1"
+if not defined SCRIPT (
+  echo ERROR: rollback.ps1 not found.
+  pause
+  exit /b 1
+)
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File "%SCRIPT%"
 echo.
 echo Exit code: %errorlevel%
 pause

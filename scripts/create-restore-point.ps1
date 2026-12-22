@@ -6,7 +6,7 @@
 
 param(
     [string]$Description = 'VPN-Guard Pre-Install Snapshot',
-    [string]$GuardDir = 'C:\ProgramData\VPN-Guard',
+    [string]$GuardDir = '',
     [switch]$SkipFirewallBackup,
     [switch]$DryRun,
     [switch]$Strict
@@ -36,6 +36,13 @@ if ((-not $DryRun) -and (-not (Test-IsAdmin))) {
 }
 
 $virtualRe = 'WireGuard|Amnezia|Wintun|TAP|Hyper-V|vEthernet|WSL|Loopback|Bluetooth|VMware|VirtualBox|sing-box|wgpia|Tailscale|ZeroTier|NordLynx|Proton|OpenVPN'
+if ([string]::IsNullOrWhiteSpace($GuardDir)) {
+    if ($PSScriptRoot -and ((Test-Path -LiteralPath (Join-Path $PSScriptRoot 'config.psd1')) -or (Test-Path -LiteralPath (Join-Path $PSScriptRoot 'US-VPN-Guard-Common.ps1')) -or (Test-Path -LiteralPath (Join-Path $PSScriptRoot 'VPNGuard-Common.ps1')))) {
+        $GuardDir = $PSScriptRoot
+    } else {
+        $GuardDir = 'C:\ProgramData\VPN-Guard'
+    }
+}
 $stamp = Get-Date -Format 'yyyyMMdd-HHmmss'
 $backupRoot = Join-Path $GuardDir 'backups'
 $snapDir = Join-Path $backupRoot ('pre-install-' + $stamp)

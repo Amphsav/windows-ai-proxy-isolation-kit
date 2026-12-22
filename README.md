@@ -1,4 +1,4 @@
-# Windows AI Proxy & VPN Egress Isolation Kit (`Variant B` · v2.4.1)
+# Windows AI Proxy & VPN Egress Isolation Kit (`Variant B` · v2.4.3)
 
 <p align="center">
   <strong>🇺🇸 English</strong> &nbsp;|&nbsp;
@@ -10,13 +10,18 @@
   <img src="https://img.shields.io/badge/Platform-Windows%2010%20%2F%2011-0078D6?style=flat-square&logo=windows" alt="Windows 10/11" />
   <img src="https://img.shields.io/badge/PowerShell-5.1%2B-5391FE?style=flat-square&logo=powershell" alt="PowerShell 5.1+" />
   <img src="https://img.shields.io/badge/Tunnel-AmneziaWG%20%7C%20WireGuard-88171A?style=flat-square" alt="AmneziaWG and WireGuard" />
-  <img src="https://img.shields.io/badge/Release-v2.4.1-2EA043?style=flat-square" alt="Release v2.4.1" />
+  <img src="https://img.shields.io/badge/Release-v2.4.3-2EA043?style=flat-square" alt="Release v2.4.3" />
   <img src="https://img.shields.io/badge/License-MIT-blue?style=flat-square" alt="MIT License" />
 </p>
 
 > **A turnkey, non-bricking App-Scoped Kill Switch for Windows 10/11 workstations running WireGuard or AmneziaWG.** Pins AI desktop apps, CLIs, MCP runtimes, and your chosen AI browser strictly to the VPN tunnel (`0` leaked packets proven via `pktmon`), prevents accidental launches of local-only browsers while VPN is ON via Windows IFEO (`FilterFullPath`), fixes IPv6 / WebRTC / DNS / Modern Standby S0 leaks, and **never breaks Windows DNS, NLA, or Wi-Fi** when the tunnel drops.
 
 ---
+
+## What's New in v2.4.3 (MSIX Depth-6 WFP, PS 5.1 Snapshot & GuardDir Portability)
+
+- **MSIX deep scan (`-Depth 6`):** `VPNGuard-Common.ps1` now scans MSIX packages (`Claude_*`, `OpenAI.Codex_*`, `OpenAI.ChatGPT*`, `AnthropicPBC.*`) to depth 6 so nested bundled MCP binaries (such as `app.asar.unpacked\resources\github-mcp\github-mcp-server.exe`) are automatically locked into WFP Kill Switch rules.
+- **PowerShell 5.1 & `$GuardDir` polish:** fixed `ConvertTo-Json` `.ToArray()` serialization in `create-restore-point.ps1`, replaced hardcoded `C:\ProgramData\VPN-Guard` paths with `$PSScriptRoot`/`$GuardDir` auto-detection across helper scripts, and upgraded `vpn-on`/`vpn-off`/`vpn-rollback-emergency.cmd` to token-based Admin elevation (`whoami /groups` + `fltmc`).
 
 ## What's New in v2.4.1 (MCP Connector Zero-Trace Hygiene)
 

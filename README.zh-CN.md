@@ -1,6 +1,6 @@
-> **English Summary:** App-scoped WireGuard and AmneziaWG kill switch (`Variant B`, v2.4.1) for Windows 10/11. Pins AI apps, CLIs, MCP runtimes, and your chosen AI browser strictly to the VPN tunnel without setting a global outbound block, prevents accidental launches of local-only browsers via IFEO `FilterFullPath`, and verifies `0` leaked packets with `pktmon`.
+> **English Summary:** App-scoped WireGuard and AmneziaWG kill switch (`Variant B`, v2.4.3) for Windows 10/11. Pins AI apps, CLIs, MCP runtimes, and your chosen AI browser strictly to the VPN tunnel without setting a global outbound block, prevents accidental launches of local-only browsers via IFEO `FilterFullPath`, and verifies `0` leaked packets with `pktmon`.
 
-# Windows AI 代理与 VPN 出口隔离工具包 (`Variant B` · v2.4.1)
+# Windows AI 代理与 VPN 出口隔离工具包 (`Variant B` · v2.4.3)
 
 <p align="center">
   <a href="README.md">🇺🇸 English</a> &nbsp;|&nbsp;
@@ -12,13 +12,18 @@
   <img src="https://img.shields.io/badge/Platform-Windows%2010%20%2F%2011-0078D6?style=flat-square&logo=windows" alt="Windows 10/11" />
   <img src="https://img.shields.io/badge/PowerShell-5.1%2B-5391FE?style=flat-square&logo=powershell" alt="PowerShell 5.1+" />
   <img src="https://img.shields.io/badge/Tunnel-AmneziaWG%20%7C%20WireGuard-88171A?style=flat-square" alt="AmneziaWG and WireGuard" />
-  <img src="https://img.shields.io/badge/Release-v2.4.1-2EA043?style=flat-square" alt="Release v2.4.1" />
+  <img src="https://img.shields.io/badge/Release-v2.4.3-2EA043?style=flat-square" alt="Release v2.4.3" />
   <img src="https://img.shields.io/badge/License-MIT-blue?style=flat-square" alt="MIT License" />
 </p>
 
 > **面向 Windows 10/11（含家庭版 Home）的一键应用级 Kill Switch（支持 AmneziaWG 3.x 与 WireGuard）。** 将 AI 客户端（Claude、ChatGPT/Codex、Gemini/Antigravity、OpenCode、Grok、Perplexity Comet）、MCP 工具链及指定 AI 浏览器严格锁定在隧道 IP 内（内置 `pktmon` 抓包证明 `0` 泄漏），在 VPN 开启时通过 Windows IFEO（`FilterFullPath`）阻止误开本地直连浏览器，彻底堵住 IPv6 / WebRTC / DNS / S0 待机唤醒 / 杀毒软件 HTTPS 劫持泄漏，并且**绝不会导致 Windows DNS、NLA 或 Wi-Fi 断网变砖**。
 
 ---
+
+## v2.4.3 新特性（MSIX 深度 6 扫描、PS 5.1 修复与 `$GuardDir` 自适应）
+
+- **MSIX 深度扫描（`-Depth 6`）：** `VPNGuard-Common.ps1` 现扫描 MSIX 包（`Claude_*`、`OpenAI.Codex_*` 等）至深度 6，自动把嵌套的内置 MCP 可执行文件（如 `github-mcp-server.exe`）纳入 WFP Kill Switch。
+- **PowerShell 5.1 与路径自适应：** 修复 `create-restore-point.ps1` 中 PS 5.1 `ConvertTo-Json` 的 `.ToArray()` 序列化问题，用 `$PSScriptRoot`/`$GuardDir` 替换硬编码路径，并将 `vpn-on`/`vpn-off`/`vpn-rollback-emergency.cmd` 升级为基于令牌的管理员检测（`whoami /groups` + `fltmc`）。
 
 ## v2.4.1 新特性（MCP 连接器零痕迹卫生）
 

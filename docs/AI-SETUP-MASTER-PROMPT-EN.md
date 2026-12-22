@@ -1,4 +1,4 @@
-# AI Assistant Master Setup Prompt (v2.4.1): Turnkey Windows 10/11 Proxy/VPN, Browser Role Isolation, Antivirus Check & App-Scoped Kill Switch
+# AI Assistant Master Setup Prompt (v2.4.3): Turnkey Windows 10/11 Proxy/VPN, Browser Role Isolation, Antivirus Check & App-Scoped Kill Switch
 
 > 🌐 **Languages:** **🇺🇸 English** | [🇷🇺 Русский](AI-SETUP-MASTER-PROMPT-RU.md) | [🇨🇳 中文](AI-SETUP-MASTER-PROMPT-ZH.md)
 >

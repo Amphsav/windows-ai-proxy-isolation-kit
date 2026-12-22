@@ -1,4 +1,4 @@
-# MCP Connector Zero-Trace Hygiene (v2.4.1)
+# MCP Connector Zero-Trace Hygiene (v2.4.3)
 
 > Languages: **English** | [Русский](MCP-CONNECTOR-HYGIENE-RU.md)
 

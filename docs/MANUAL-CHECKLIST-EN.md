@@ -1,4 +1,4 @@
-# Comprehensive Manual PC Verification Checklist Before Signing Into AI Platforms (v2.3 — Plain-Language Human Guide)
+# Comprehensive Manual PC Verification Checklist Before Signing Into AI Platforms (v2.4.3 — Plain-Language Human Guide)
 
 > 🌐 **Languages:** **🇺🇸 English** | [🇷🇺 Русский](MANUAL-CHECKLIST-RU.md) | [🇨🇳 中文](MANUAL-CHECKLIST-ZH.md)
 >

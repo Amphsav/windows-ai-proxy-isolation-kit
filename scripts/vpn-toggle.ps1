@@ -1,4 +1,4 @@
-# VPN-Guard v2.2 button handler (config-driven, v2.2-turnkey-safe).
+# VPN-Guard v2.4.3 button handler (config-driven, v2.4.3-zero-brick).
 # Only parameter: -Action On, Off, or BackupPIA (optional -SkipKillProcesses for automated self-test only).
 # NEVER sets DefaultOutboundAction=Block. Wi-Fi and Edge stay alive on Off and on failed On.
 

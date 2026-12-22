@@ -56,7 +56,11 @@ if ([string]::IsNullOrWhiteSpace($ScriptDir)) { $ScriptDir = (Get-Location).Path
 
 $ProgramDataDir = [string]$env:ProgramData
 if ([string]::IsNullOrWhiteSpace($ProgramDataDir)) { $ProgramDataDir = 'C:\ProgramData' }
-$VpnGuardDir = Join-Path $ProgramDataDir 'VPN-Guard'
+if ((Test-Path -LiteralPath (Join-Path $ScriptDir 'config.psd1')) -or (Test-Path -LiteralPath (Join-Path $ScriptDir 'US-VPN-Guard-Common.ps1')) -or (Test-Path -LiteralPath (Join-Path $ScriptDir 'VPNGuard-Common.ps1'))) {
+    $VpnGuardDir = $ScriptDir
+} else {
+    $VpnGuardDir = Join-Path $ProgramDataDir 'VPN-Guard'
+}
 
 if ([string]::IsNullOrWhiteSpace($CommonModule)) {
     $CommonModule = Join-Path $ScriptDir 'VPNGuard-Common.ps1'
