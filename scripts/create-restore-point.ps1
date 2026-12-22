@@ -88,7 +88,7 @@ try {
             $profList.Add([pscustomobject]@{ Name = $name; Error = $_.Exception.Message }) | Out-Null
         }
     }
-    $profJson = ([pscustomobject]@{ Profiles = @($profList) }) | ConvertTo-Json -Depth 5
+    $profJson = ([pscustomobject]@{ Profiles = $profList.ToArray() }) | ConvertTo-Json -Depth 5
     Write-Utf8File (Join-Path $snapDir 'firewall-profiles-pre-install.json') $profJson
 } catch {
     Write-Output ('WARN firewall-profiles snapshot: ' + $_.Exception.Message)
@@ -118,7 +118,7 @@ try {
             MsTcpip6Enabled = $v6
         }) | Out-Null
     }
-    $nicJson = ([pscustomobject]@{ Nics = @($nicList) }) | ConvertTo-Json -Depth 5
+    $nicJson = ([pscustomobject]@{ Nics = $nicList.ToArray() }) | ConvertTo-Json -Depth 5
     Write-Utf8File (Join-Path $snapDir 'nics-pre-install.json') $nicJson
 } catch {
     Write-Output ('WARN nics snapshot: ' + $_.Exception.Message)
@@ -143,7 +143,7 @@ try {
             $svcList.Add([pscustomobject]@{ Name = $n; Status = [string]$svc.Status; StartType = [string]$svc.StartType }) | Out-Null
         }
     }
-    $svcJson = ([pscustomobject]@{ Services = @($svcList) }) | ConvertTo-Json -Depth 5
+    $svcJson = ([pscustomobject]@{ Services = $svcList.ToArray() }) | ConvertTo-Json -Depth 5
     Write-Utf8File (Join-Path $snapDir 'services-pre-install.json') $svcJson
 } catch {
     Write-Output ('WARN services snapshot: ' + $_.Exception.Message)
