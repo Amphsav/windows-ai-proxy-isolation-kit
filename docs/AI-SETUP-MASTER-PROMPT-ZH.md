@@ -1,4 +1,4 @@
-# AI 助手主配置提示词 (v2.4.3)：Windows 10/11 代理/VPN、浏览器角色隔离、杀毒软件检测与应用级 Kill Switch 一键部署
+# AI 助手主配置提示词 (v2.4.4)：Windows 10/11 代理/VPN、浏览器角色隔离、杀毒软件检测与应用级 Kill Switch 一键部署
 
 > 🌐 **语言切换:** [🇺🇸 English](AI-SETUP-MASTER-PROMPT-EN.md) | [🇷🇺 Русский](AI-SETUP-MASTER-PROMPT-RU.md) | **🇨🇳 中文**
 >
@@ -51,6 +51,8 @@
 8. **阶段 6 验收完成前，绝不打开或登录任何 AI 网站**。
 9. **节奏约束：严格 1 个阶段 = 1 次回复 + 请求用户确认。**
 10. **绝不跳过阶段 0b（Windows 系统还原点 + 桌面 `EMERGENCY RESTORE INTERNET` 快捷方式）**，在任何网络/防火墙/服务更改之前必须完成。若整机断网，引导用户阅读 [docs/EMERGENCY-RECOVERY-GUIDE-EN.md](EMERGENCY-RECOVERY-GUIDE-EN.md)（俄语：[EMERGENCY-RECOVERY-GUIDE-RU.md](EMERGENCY-RECOVERY-GUIDE-RU.md)）。
+11. **绝不由 AI 助手直接运行 `vpn-off.cmd`（或不带 `-SkipKillProcesses` 的 `vpn-toggle.ps1 -Action Off`）！** `VPN OFF` 会主动终止所有 AI 进程（`claude`、`opencode`、`codex`、`node`、`python`、`chrome`），AI 助手直接调用会中途自杀，导致隧道停留在 `manual-off` 且 AI 与浏览器被锁死！桌面按钮测试必须由**用户手动点击**（脚本测试仅允许在 `try/finally` 内使用 `-SkipKillProcesses` 并强制恢复 `-Action On`）。
+12. **严格遵守 1 个 WireGuard/AmneziaWG `.conf` = 1 台设备，并在启用隧道前强制同步 UTC 时钟（`w32tm /resync /rediscover`）！** 阶段 2 前必须确认该 `.conf` 未在其他电脑/手机上使用：共用同一个 `PrivateKey` 会抢占会话，若同时存在系统时钟偏快，WireGuard 的 `TAI64N` 防重放时间戳会把另一台设备的握手静默拦截数小时！切换时区后务必确认 UTC 偏差 `< 15` 秒。
 
 ---
 

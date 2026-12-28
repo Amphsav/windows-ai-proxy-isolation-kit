@@ -146,22 +146,56 @@ $ja4Status        = 'SKIPPED_NOT_RUN'
 $ja4Actual        = ''
 $ja4ExpectedPrefix = 't13d1517h2'
 
+# --- Native-command wrapper (PS 5.1 safe: never turns stderr into terminating NativeCommandError) ---
+function Invoke-NativeSafe {
+    param(
+        [Parameter(Mandatory = $true)][string]$FilePath,
+        [string[]]$Arguments = @()
+    )
+    $prevEap = $ErrorActionPreference
+    $ErrorActionPreference = 'Continue'
+    try {
+        $out = (& $FilePath @Arguments 2>&1 | ForEach-Object { [string]$_ }) -join "`n"
+        $rc = $LASTEXITCODE
+        if ($null -eq $rc) { $rc = -1 }
+        return @{ ExitCode = [int]$rc; Output = $out }
+    } finally {
+        $ErrorActionPreference = $prevEap
+    }
+}
+
 # --- Extended coverage enumeration (passive, no connect) -----------------------
-# MSIX Claude Desktop (any Claude_* package)
-$claudeMsixDirs = @(
-    Get-ChildItem -LiteralPath (Join-Path $env:LOCALAPPDATA 'Packages') -Directory -Filter 'Claude_*' -ErrorAction SilentlyContinue
-)
-if ($claudeMsixDirs.Count -gt 0) {
-    $claudeExe = Get-ChildItem -LiteralPath $claudeMsixDirs[0].FullName -Filter 'claude.exe' -Recurse -ErrorAction SilentlyContinue |
+# MSIX Claude Desktop (check real WindowsApps InstallLocation first, then AppData\Local\Packages fallback)
+$claudePkg = $null
+try { $claudePkg = Get-AppxPackage -Name '*Claude*' -ErrorAction SilentlyContinue | Select-Object -First 1 } catch { }
+if ($null -ne $claudePkg -and -not [string]::IsNullOrWhiteSpace([string]$claudePkg.InstallLocation) -and (Test-Path -LiteralPath $claudePkg.InstallLocation)) {
+    $claudeExe = Get-ChildItem -LiteralPath $claudePkg.InstallLocation -Filter 'claude.exe' -Recurse -Depth 4 -ErrorAction SilentlyContinue |
                  Select-Object -First 1
     if ($claudeExe) {
         $msixResult = 'DETECTED_NOT_PROBED'
         $msixTarget = $claudeExe.FullName
-        $warnings.Add('MSIX Claude Desktop detected; passive enumeration only (GUI app, no CLI probe path). WFP rule coverage verified separately via test-zero-leak.ps1.')
+        $warnings.Add('MSIX Claude Desktop detected; passive enumeration only (GUI app, no CLI probe path). WFP rule coverage verified separately via firewall-policy.ps1 -Action Status.')
     } else {
         $msixResult = 'DETECTED_NO_EXE'
-        $msixTarget = $claudeMsixDirs[0].FullName
-        $warnings.Add('MSIX package detected but claude.exe not found under it.')
+        $msixTarget = [string]$claudePkg.InstallLocation
+        $warnings.Add('MSIX package detected but claude.exe not found under InstallLocation.')
+    }
+} else {
+    $claudeMsixDirs = @(
+        Get-ChildItem -LiteralPath (Join-Path $env:LOCALAPPDATA 'Packages') -Directory -Filter 'Claude_*' -ErrorAction SilentlyContinue
+    )
+    if ($claudeMsixDirs.Count -gt 0) {
+        $claudeExe = Get-ChildItem -LiteralPath $claudeMsixDirs[0].FullName -Filter 'claude.exe' -Recurse -ErrorAction SilentlyContinue |
+                     Select-Object -First 1
+        if ($claudeExe) {
+            $msixResult = 'DETECTED_NOT_PROBED'
+            $msixTarget = $claudeExe.FullName
+            $warnings.Add('MSIX Claude Desktop detected; passive enumeration only (GUI app, no CLI probe path). WFP rule coverage verified separately.')
+        } else {
+            $msixResult = 'DETECTED_NO_EXE'
+            $msixTarget = $claudeMsixDirs[0].FullName
+            $warnings.Add('MSIX package data dir detected; InstallLocation unreadable without WindowsApps access.')
+        }
     }
 }
 
@@ -226,25 +260,27 @@ switch -Wildcard ($ja4Status) {
 
 try {
     Write-Output '1/5 Stopping tunnel via vpn-toggle.ps1 -Action Off -SkipKillProcesses ...'
-    & powershell.exe -NoProfile -ExecutionPolicy Bypass -File (Join-Path $script:GuardDir 'vpn-toggle.ps1') -Action Off -SkipKillProcesses | Out-Null
-    $offExit = $LASTEXITCODE
+    $offRes = Invoke-NativeSafe -FilePath 'powershell.exe' -Arguments @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', (Join-Path $script:GuardDir 'vpn-toggle.ps1'), '-Action', 'Off', '-SkipKillProcesses')
+    $offExit = $offRes.ExitCode
     Start-Sleep -Seconds 2
 
     # ---------------- BLOCKED CAPTURE WINDOW -----------------------------------
     Write-Output '2/5 Starting pktmon capture #1 (blocked probes; --comp all; filter 1.1.1.1:443) ...'
-    & pktmon.exe stop 2>$null | Out-Null
-    & pktmon.exe filter remove 2>$null | Out-Null
-    & pktmon.exe filter add 'VPNGuardProbe' -i $probeIp -p $probePort | Out-Null
-    & pktmon.exe start --capture --pkt-size 64 --comp all --file-name $blockedEtlPath | Out-Null
+    $null = Invoke-NativeSafe -FilePath 'pktmon.exe' -Arguments @('stop')
+    $null = Invoke-NativeSafe -FilePath 'pktmon.exe' -Arguments @('filter', 'remove')
+    $null = Invoke-NativeSafe -FilePath 'pktmon.exe' -Arguments @('filter', 'add', 'VPNGuardProbe', '-i', $probeIp, '-p', ([string]$probePort))
+    $startRes = Invoke-NativeSafe -FilePath 'pktmon.exe' -Arguments @('start', '--capture', '--pkt-size', '64', '--comp', 'all', '--file-name', $blockedEtlPath)
+    if ($startRes.ExitCode -ne 0) { throw ('pktmon start #1 failed: ' + $startRes.Output) }
     Start-Sleep -Milliseconds 500
 
     # Blocked python.exe probe (must throw PermissionError / WinError 10013)
     if (-not [string]::IsNullOrWhiteSpace($blockedPy)) {
         $pyCode = "import socket; s=socket.socket(); s.settimeout(2); s.connect(('$probeIp',$probePort))"
-        $pOut = & $blockedPy -c $pyCode 2>&1 | Out-String
-        if ($LASTEXITCODE -ne 0 -and ($pOut -match '(WinError 10013|PermissionError|\[Errno 13\])')) {
+        $pRes = Invoke-NativeSafe -FilePath $blockedPy -Arguments @('-c', $pyCode)
+        $pOut = $pRes.Output
+        if ($pRes.ExitCode -ne 0 -and ($pOut -match '(WinError 10013|PermissionError|\[Errno 13\])')) {
             $pyBlockedResult = 'BLOCKED_10013_OK'
-        } elseif ($LASTEXITCODE -ne 0) {
+        } elseif ($pRes.ExitCode -ne 0) {
             $pyBlockedResult = 'BLOCKED_OTHER_ERR'
             $warnings.Add('python.exe exited non-zero without a 10013/PermissionError/Errno-13 signature  -  treat BLOCKED_OTHER_ERR cautiously.')
         } else {
@@ -255,10 +291,11 @@ try {
     # Blocked node.exe probe (must throw EACCES / EPERM / 10013)
     if (-not [string]::IsNullOrWhiteSpace($blockedNode)) {
         $jsCode = "const net=require('net'); const s=net.createConnection({host:'$probeIp',port:$probePort,timeout:2000},()=>{console.log('CONNECTED');process.exit(0);}); s.on('error',e=>{console.error(e.code||e.message);process.exit(42);});"
-        $nOut = & $blockedNode -e $jsCode 2>&1 | Out-String
-        if ($LASTEXITCODE -eq 42 -and ($nOut -match '(EACCES|EPERM|10013)')) {
+        $nRes = Invoke-NativeSafe -FilePath $blockedNode -Arguments @('-e', $jsCode)
+        $nOut = $nRes.Output
+        if ($nRes.ExitCode -eq 42 -and ($nOut -match '(EACCES|EPERM|10013)')) {
             $nodeBlockedResult = 'BLOCKED_EACCES_OK'
-        } elseif ($LASTEXITCODE -ne 0) {
+        } elseif ($nRes.ExitCode -ne 0) {
             $nodeBlockedResult = 'BLOCKED_OTHER_ERR'
             $warnings.Add('node.exe exited non-zero without an EACCES/EPERM/10013 signature  -  treat BLOCKED_OTHER_ERR cautiously.')
         } else {
@@ -267,8 +304,8 @@ try {
     }
 
     Start-Sleep -Milliseconds 500
-    & pktmon.exe stop | Out-Null
-    & pktmon.exe etl2txt $blockedEtlPath --out $blockedTxtPath | Out-Null
+    $null = Invoke-NativeSafe -FilePath 'pktmon.exe' -Arguments @('stop')
+    $null = Invoke-NativeSafe -FilePath 'pktmon.exe' -Arguments @('etl2txt', $blockedEtlPath, '--out', $blockedTxtPath)
 
     if (Test-Path -LiteralPath $blockedTxtPath) {
         $lines = [System.IO.File]::ReadAllLines($blockedTxtPath)
@@ -278,7 +315,8 @@ try {
     # ---------------- POSITIVE CONTROL CAPTURE WINDOW --------------------------
     Write-Output '3/5 Starting pktmon capture #2 (positive control; --comp all; filter 1.1.1.1:443) ...'
     # Filter already added; re-start a fresh capture on a separate ETL file.
-    & pktmon.exe start --capture --pkt-size 64 --comp all --file-name $posEtlPath | Out-Null
+    $startPos = Invoke-NativeSafe -FilePath 'pktmon.exe' -Arguments @('start', '--capture', '--pkt-size', '64', '--comp', 'all', '--file-name', $posEtlPath)
+    if ($startPos.ExitCode -ne 0) { throw ('pktmon start #2 failed: ' + $startPos.Output) }
     Start-Sleep -Milliseconds 500
 
     try {
@@ -294,9 +332,9 @@ try {
     }
 
     Start-Sleep -Milliseconds 500
-    & pktmon.exe stop | Out-Null
-    & pktmon.exe etl2txt $posEtlPath --out $posTxtPath | Out-Null
-    & pktmon.exe filter remove 2>$null | Out-Null
+    $null = Invoke-NativeSafe -FilePath 'pktmon.exe' -Arguments @('stop')
+    $null = Invoke-NativeSafe -FilePath 'pktmon.exe' -Arguments @('etl2txt', $posEtlPath, '--out', $posTxtPath)
+    $null = Invoke-NativeSafe -FilePath 'pktmon.exe' -Arguments @('filter', 'remove')
 
     if (Test-Path -LiteralPath $posTxtPath) {
         $posLines = [System.IO.File]::ReadAllLines($posTxtPath)
@@ -342,12 +380,13 @@ try {
         positive_control_ok             = $posControlOk
         positive_control_nic_packets    = $positiveControlPackets
         outbound_block_profiles         = $outBlockCount
-        warnings                        = @($warnings)
+        warnings                        = $warnings.ToArray()
     }
 } finally {
     Write-Output '5/5 Restoring VPN tunnel via vpn-toggle.ps1 -Action On ...'
-    & powershell.exe -NoProfile -ExecutionPolicy Bypass -File (Join-Path $script:GuardDir 'vpn-toggle.ps1') -Action On | Out-Null
-    $onExit = $LASTEXITCODE
+    $onRes = Invoke-NativeSafe -FilePath 'powershell.exe' -Arguments @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', (Join-Path $script:GuardDir 'vpn-toggle.ps1'), '-Action', 'On')
+    $onExit = $onRes.ExitCode
+    $null = Invoke-NativeSafe -FilePath 'pktmon.exe' -Arguments @('stop')
     foreach ($p in @($blockedEtlPath, $posEtlPath, $blockedTxtPath, $posTxtPath)) {
         if (Test-Path -LiteralPath $p) { Remove-Item -LiteralPath $p -Force -ErrorAction SilentlyContinue }
     }

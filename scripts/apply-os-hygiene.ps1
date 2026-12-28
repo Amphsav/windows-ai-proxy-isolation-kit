@@ -215,8 +215,8 @@ function Save-PreHygieneSnapshot {
         Timestamp = (Get-Date).ToString('o')
         Timezone = $tzId
         GeoId = $geo
-        Nics = @($nicRows)
-        Services = @($svcRows)
+        Nics = $nicRows.ToArray()
+        Services = $svcRows.ToArray()
     }
     $json = $snap | ConvertTo-Json -Depth 6
     $utf8 = New-Object System.Text.UTF8Encoding $false
@@ -348,13 +348,45 @@ if (-not [string]::IsNullOrWhiteSpace($Timezone)) {
         Write-Error ('Invalid Windows TimeZone ID: "' + $Timezone + '". Run Get-TimeZone -ListAvailable to see valid IDs.')
         exit 2
     }
-    Step-Log 'TIMEZONE' ('Set-TimeZone -Id "' + $Timezone + '", disable tzautoupdate, keep W32Time running')
+    Step-Log 'TIMEZONE' ('Set-TimeZone -Id "' + $Timezone + '", disable tzautoupdate, keep W32Time running + NTP resync')
     if (-not $DryRun) {
         Set-TimeZone -Id $Timezone
         Stop-Service -Name 'tzautoupdate' -Force -ErrorAction SilentlyContinue
         Set-Service -Name 'tzautoupdate' -StartupType Disabled -ErrorAction SilentlyContinue
         Set-Service -Name 'W32Time' -StartupType Automatic -ErrorAction SilentlyContinue
         Start-Service -Name 'W32Time' -ErrorAction SilentlyContinue
+        # Force NTP resync using official documented switches (/rediscover /nowait never blocks hygiene when UDP/123 is filtered)
+        $prevEap = $ErrorActionPreference
+        $ErrorActionPreference = 'Continue'
+        try {
+            $null = & w32tm.exe /resync /rediscover /nowait 2>&1
+            Step-Log 'NTP' ('w32tm /resync /rediscover /nowait exit=' + $LASTEXITCODE)
+        } catch {
+            Write-Warning ('NTP resync warning (non-fatal): ' + $_.Exception.Message)
+        } finally {
+            $ErrorActionPreference = $prevEap
+        }
+        # Verify real UTC clock skew via HTTP HEAD Date: header (no IP-echo body, respects existing proxy/tunnel, proper DateTimeOffset UTC math)
+        $prevEap2 = $ErrorActionPreference
+        $ErrorActionPreference = 'Continue'
+        try {
+            $dateLine = (& "$env:SystemRoot\System32\curl.exe" -sI --max-time 10 'https://www.cloudflare.com' 2>$null | Where-Object { $_ -match '^Date:\s*(.+)$' } | Select-Object -First 1)
+            if (-not [string]::IsNullOrWhiteSpace([string]$dateLine) -and ([string]$dateLine -match '^Date:\s*(.+)$')) {
+                $netUtc = [DateTimeOffset]::Parse($Matches[1].Trim(), [System.Globalization.CultureInfo]::InvariantCulture).ToUnixTimeSeconds()
+                $localUtc = [DateTimeOffset]::UtcNow.ToUnixTimeSeconds()
+                $skewSec = [math]::Abs($localUtc - $netUtc)
+                Step-Log 'NTP' ('UTC clock skew vs HTTP Date header = ' + $skewSec + 's')
+                if ($skewSec -gt 15) {
+                    Write-Warning ('CLOCK_SKEW_DETECTED: Windows UTC clock differs from network UTC by ' + $skewSec + 's! Enable "Set time automatically" in Windows Settings -> Time & language -> Date & time, then run w32tm /resync /rediscover. Skewed UTC clocks can break WireGuard TAI64N handshakes and expose browser timestamps!')
+                }
+            } else {
+                Step-Log 'NTP' 'NTP_CHECK_SKIPPED (HTTP Date header unavailable; verify Windows "Set time automatically" is ON)'
+            }
+        } catch {
+            Step-Log 'NTP' ('NTP_CHECK_SKIPPED (' + $_.Exception.Message + ')')
+        } finally {
+            $ErrorActionPreference = $prevEap2
+        }
     }
 }
 

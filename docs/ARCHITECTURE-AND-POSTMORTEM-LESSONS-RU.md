@@ -69,3 +69,13 @@
 1. **Обновление путей `.exe`:** если ИИ-приложение обновилось и переехало в новую версионную папку с другим полным путём, до следующего пересканирования (`firewall-policy.ps1 -Action LockTunnel`) новый `.exe` не будет покрыт правилом. Решение: запускать `LockTunnel` после крупных обновлений клиентов.
 2. **Окно pre-BFE (1–2 секунды при холодном старте):** до запуска службы `Base Filtering Engine` ни один софтовый файрвол Windows ещё не активен. Решение: убрать все ИИ-приложения и рабочий браузер из автозагрузки Windows.
 3. **WSL2 / Docker Desktop:** используют отдельный сетевой стек (`vEthernet`), на который не действуют обычные exe-правила Windows Firewall. Если они используются для ИИ-агентов, единственная 100%-ная защита — **аппаратный роутер (OpenWrt / GL.iNet) перед ПК**.
+
+---
+
+## Постмортем v2.4.4 (боевые инциденты при установке на чистом ПК через ИИ-агента)
+
+| Инцидент | Что произошло на практике | Как закрыто в v2.4.4 |
+|---|---|---|
+| **Самоубийство ИИ-агента на тесте кнопки `VPN OFF`** | ИИ-агент (`opencode`/`node`/`python`) запустил `vpn-off.cmd` без `-SkipKillProcesses`; `Stop-AiProcesses` мгновенно убил самого агента до вызова `vpn-on.cmd`, оставив пользователя в `manual-off` с выключенным туннелем и заблокированным ИИ. | В жёсткие инварианты мастер-промпта (RU/EN/ZH) добавлен запрет `#11`: тест реальных кнопок `VPN OFF`/`VPN ON` кликает только человек руками; скриптовый тест — только с `-SkipKillProcesses` в `try/finally`. |
+| **Общий `.conf` + сдвиг UTC-часов → многочасовая блокировка по WireGuard `TAI64N`** | Второй ПК установил копию уже используемого `.conf` после `Set-TimeZone`, но без синхронизации NTP; системные часы оказались на несколько часов впереди UTC, сервер WireGuard запомнил будущую метку `TAI64N` и часами молча дропал handshake первого ПК. | В `apply-os-hygiene.ps1` добавлен `w32tm.exe /resync /rediscover /nowait` + проверка расхождения UTC по заголовку `Date:` (`DateTimeOffset`, `> 15` с → `CLOCK_SKEW_DETECTED`); в мастер-промпт добавлен инвариант `#12` (1 `.conf` = 1 устройство + NTP). |
+| **Падения `test-zero-leak-pktmon.ps1` и снимка `apply-os-hygiene.ps1` в Windows PowerShell 5.1** | При `$ErrorActionPreference = 'Stop'` в PS 5.1 stderr от `pktmon.exe stop` и ожидаемый `WinError 10013` от `python.exe`/`node.exe` превращались в фатальный `NativeCommandError`, а `List[object]` без `.ToArray()` валил `ConvertTo-Json` (`Типы аргумента не совпадают`). Также поиск MSIX смотрел в `AppData\Local\Packages` вместо `WindowsApps`. | В `test-zero-leak-pktmon.ps1` добавлена обёртка `Invoke-NativeSafe` + `Get-AppxPackage` `InstallLocation` + `$warnings.ToArray()`; в `apply-os-hygiene.ps1` — `.ToArray()` для `Nics` и `Services`. |
