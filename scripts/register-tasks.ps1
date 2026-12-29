@@ -162,12 +162,12 @@ $sleepTriggers = @'
 #   854  - package install / update success (Splunk primary)
 #   855  - deployment finished (Splunk primary)
 #   9644 - completed uninstall (malware.news forensics post)
-# If a future Windows build renames an ID, add it to the OR list; MultipleInstancesPolicy=
-# IgnoreNew already suppresses overlapping rebuilds when e.g. winget installs several
-# packages in a row. Non-AI packages still fire the trigger, but LockTunnel's rebuild is
-# filtered by Get-AiExeTargets, so the extra runs are no-ops for other software.
-# v2.5.0: PT0S delay eliminates the 8s auto-update race window for full-trust medium-IL MSIX apps
-# (like Claude Desktop 20.x), where New-NetFirewallRule -Package (AppContainer SID) does not match.
+# If a future Windows build renames an ID, add it to the OR list. MultipleInstancesPolicy=Queue
+# (paired with Global\VPNGuardLock inside firewall-policy.ps1) ensures a final EventID 854/855
+# is never dropped while an earlier 400/603 rebuild is still running. Non-AI packages still fire
+# the trigger, but LockTunnel's rebuild is filtered by Get-AiExeTargets, so extra runs are no-ops.
+# v2.5.0/v2.5.1: PT0S delay + Queue eliminates the 8s auto-update race window for full-trust
+# medium-IL MSIX apps (like Claude Desktop 20.x), where New-NetFirewallRule -Package does not match.
 $msixTriggers = @'
     <EventTrigger>
       <Enabled>true</Enabled>

@@ -7,7 +7,7 @@
 #   - NEVER import a whole firewall policy (.wfw).
 #   - NEVER pin a dynamic VPN endpoint FQDN in hosts.
 
-$script:GuardVersion = 'v2.5.0-2026-12-28-safe'
+$script:GuardVersion = 'v2.5.1-2026-12-29-safe'
 $script:GuardDir = 'C:\ProgramData\VPN-Guard'
 $script:TunnelClient = 'Auto'
 $script:TunnelAdapter = 'wg-ai'
@@ -776,14 +776,26 @@ namespace VpnGuard {
     }
 }
 '@
-        try { Add-Type -TypeDefinition $cs -Language CSharp -ErrorAction Stop } catch { }
+        try {
+            Add-Type -TypeDefinition $cs -Language CSharp -ErrorAction Stop
+        } catch {
+            if (-not $script:CanonHelperWarned) {
+                $script:CanonHelperWarned = $true
+                try { Write-GuardLog 'vpn-guard.log' ('warn canonical-path-helper-compile-failed err=' + $_.Exception.Message) } catch { }
+            }
+        }
     }
     try {
         if ('VpnGuard.PathHelper' -as [type]) {
             $canon = [VpnGuard.PathHelper]::GetCanonicalPath($Path)
             if (-not [string]::IsNullOrWhiteSpace($canon)) { return $canon }
         }
-    } catch { }
+    } catch {
+        if (-not $script:CanonCallWarned) {
+            $script:CanonCallWarned = $true
+            try { Write-GuardLog 'vpn-guard.log' ('warn canonical-path-call-failed err=' + $_.Exception.Message) } catch { }
+        }
+    }
     return $null
 }
 
@@ -792,7 +804,7 @@ function Get-AiExeTargets {
     $seen = @{}
     $deny = @('amneziawg.exe', 'awg.exe', 'wireguard.exe', 'wg.exe', 'piactl.exe', 'msedge.exe', 'powershell.exe', 'pwsh.exe', 'cmd.exe', 'curl.exe', 'conhost.exe')
     $names = @(
-        'chrome.exe', 'chrome-native-host.exe', 'claude.exe', 'claude-code.exe', 'codex.exe',
+        'chrome.exe', 'chrome-native-host.exe', 'claude.exe', 'claude-code.exe', 'cowork-svc.exe', 'codex.exe',
         'opencode.exe', 'opencode-cli.exe', 'opencode-pty.exe', 'antigravity.exe',
         'agy.exe', 'grok.exe', 'node.exe', 'python.exe', 'pythonw.exe',
         'uv.exe', 'uvx.exe', 'scrapling.exe', 'google-ads-mcp.exe', 'analytics-mcp.exe',
@@ -946,9 +958,11 @@ function Get-AiExeTargets {
             (Join-Path $profilePath '.local\share\claude')
         )) {
             if (Test-Path -LiteralPath $claudeDataRoot) {
-                foreach ($hit in @(Invoke-DirCapture -Root $claudeDataRoot -Leaf 'claude*.exe')) {
-                    $lk = $hit.ToLowerInvariant()
-                    if (-not $seen.ContainsKey($lk)) { $seen[$lk] = $true; $found.Add($hit) | Out-Null }
+                foreach ($leafPat in @('claude*.exe', 'cowork-svc.exe')) {
+                    foreach ($hit in @(Invoke-DirCapture -Root $claudeDataRoot -Leaf $leafPat)) {
+                        $lk = $hit.ToLowerInvariant()
+                        if (-not $seen.ContainsKey($lk)) { $seen[$lk] = $true; $found.Add($hit) | Out-Null }
+                    }
                 }
             }
         }
@@ -1373,12 +1387,43 @@ function Get-PhysicalNicNames {
     return $names.ToArray()
 }
 
-# T-38 / v2.5.0: Create or refresh the Anthropic destination-CIDR Block rules across all NICs.
+# T-38 / v2.5.1: Verify Anthropic destination-CIDR Block rules match expected allow IP and all-NIC scope.
+function Test-AnthropicCidrLockedToIp {
+    param([string]$ExpectedIp = $script:TunnelIp)
+    if ([string]::IsNullOrWhiteSpace($ExpectedIp) -or ($ExpectedIp -notmatch '^\d{1,3}(\.\d{1,3}){3}$')) {
+        return $false
+    }
+    $mode = Get-AddressMode
+    $wantV4Local = if ($mode -eq 'ranges') { Normalize-AddressList @(Get-V4BlockRanges -AllowIp $ExpectedIp) } else { Normalize-AddressList @(Get-V4BlockCidrs -AllowIp $ExpectedIp) }
+    $checks = @(
+        @{ Name = 'VPN-Guard-Anthropic-CIDR-v4'; LocalNorm = $wantV4Local; RemoteNorm = (Normalize-AddressList @($script:AnthropicCidrsV4)) }
+        @{ Name = 'VPN-Guard-Anthropic-CIDR-v6'; LocalNorm = (Normalize-AddressList @('Any')); RemoteNorm = (Normalize-AddressList @($script:AnthropicCidrsV6)) }
+    )
+    try {
+        foreach ($c in $checks) {
+            if ([string]::IsNullOrWhiteSpace($c.RemoteNorm)) { continue }
+            $r = Get-NetFirewallRule -Name $c.Name -ErrorAction SilentlyContinue
+            if ($null -eq $r) { return $false }
+            if (([string]$r.Enabled -ne 'True') -or ([string]$r.Action -ne 'Block') -or ([string]$r.Direction -ne 'Outbound')) { return $false }
+            $af = Get-NetFirewallAddressFilter -AssociatedNetFirewallRule $r -ErrorAction Stop
+            if ((Normalize-AddressList @($af.LocalAddress)) -ne $c.LocalNorm) { return $false }
+            if ((Normalize-AddressList @($af.RemoteAddress)) -ne $c.RemoteNorm) { return $false }
+            $ifF = Get-NetFirewallInterfaceFilter -AssociatedNetFirewallRule $r -ErrorAction Stop
+            $aliases = @($ifF.InterfaceAlias | Where-Object { -not [string]::IsNullOrWhiteSpace([string]$_) })
+            if (($aliases.Count -gt 0) -and (-not ($aliases -contains 'Any'))) { return $false }
+        }
+        return $true
+    } catch {
+        return $false
+    }
+}
+
+# T-38 / v2.5.1: Create or refresh the Anthropic destination-CIDR Block rules across all NICs.
 # Second defense layer: NO -Program filter, so ANY process (renamed/portable/unknown AI
 # exe, WSL forwarding, extension native host) reaching Anthropic's fixed ranges from any
 # local IPv4 other than $AllowIp (plus loopback) or over IPv6 is blocked on all current
 # and future adapters (InterfaceAlias=Any). Updates address filters BEFORE widening
-# InterfaceAlias so a mid-update failure can never blackhole the active tunnel.
+# InterfaceAlias and verifies read-back so a mid-update failure never leaves a silent gap.
 function Invoke-ApplyAnthropicCidrBlock {
     param([string]$AllowIp = $script:TunnelIp)
     if ([string]::IsNullOrWhiteSpace($AllowIp) -or ($AllowIp -notmatch '^\d{1,3}(\.\d{1,3}){3}$')) {
@@ -1413,6 +1458,7 @@ function Invoke-ApplyAnthropicCidrBlock {
                 -Group 'VPN-Guard-Anthropic-CIDR' `
                 -Direction Outbound -Action Block `
                 -Profile Any `
+                -InterfaceAlias Any `
                 -LocalAddress $localAddrs `
                 -RemoteAddress $remoteAddrs `
                 -Description ('T-38 anthropic-cidr-fallback all-nics allow=' + $AllowIp) `
@@ -1420,18 +1466,17 @@ function Invoke-ApplyAnthropicCidrBlock {
             $created++
         }
     }
+    if (-not (Test-AnthropicCidrLockedToIp -ExpectedIp $AllowIp)) {
+        throw ('ANTHROPIC_CIDR_READBACK_MISMATCH allow=' + $AllowIp)
+    }
     return ('ANTHROPIC_CIDR_APPLIED scope=all-nics allow=' + $AllowIp + ' mode=' + $mode + ' created=' + $created + ' updated=' + $updated)
 }
 
 function Invoke-LockAwgRules {
     $mode = Get-AddressMode
     $primary = Invoke-ApplyAiBlock -AllowIp $script:TunnelIp -Mode $mode
-    # T-38: second-layer destination-CIDR block across all NICs for ALL programs.
-    try {
-        $cidr = Invoke-ApplyAnthropicCidrBlock -AllowIp $script:TunnelIp
-    } catch {
-        $cidr = 'ANTHROPIC_CIDR_FAIL error=' + ([string]$_.Exception.Message)
-    }
+    # T-38 / v2.5.1: second-layer destination-CIDR block across all NICs (fail-loud; callers catch or exit non-zero).
+    $cidr = Invoke-ApplyAnthropicCidrBlock -AllowIp $script:TunnelIp
     return ($primary + ' ' + $cidr)
 }
 

@@ -1,6 +1,6 @@
-> **English Summary:** App-scoped WireGuard and AmneziaWG kill switch (`Variant B`, v2.4.3) for Windows 10/11. Pins AI apps, CLIs, MCP runtimes, and your chosen AI browser strictly to the VPN tunnel without setting a global outbound block, prevents accidental launches of local-only browsers via IFEO `FilterFullPath`, and verifies `0` leaked packets with `pktmon`.
+> **English Summary:** App-scoped WireGuard and AmneziaWG kill switch (`Variant B`, v2.5.1) for Windows 10/11. Pins AI apps, CLIs, MCP runtimes, and your chosen AI browser strictly to the VPN tunnel without setting a global outbound block, prevents accidental launches of local-only browsers via IFEO `FilterFullPath`, and verifies `0` leaked packets with `pktmon`.
 
-# Windows AI 代理与 VPN 出口隔离工具包 (`Variant B` · v2.4.3)
+# Windows AI 代理与 VPN 出口隔离工具包 (`Variant B` · v2.5.1)
 
 <p align="center">
   <a href="README.md">🇺🇸 English</a> &nbsp;|&nbsp;
@@ -12,13 +12,30 @@
   <img src="https://img.shields.io/badge/Platform-Windows%2010%20%2F%2011-0078D6?style=flat-square&logo=windows" alt="Windows 10/11" />
   <img src="https://img.shields.io/badge/PowerShell-5.1%2B-5391FE?style=flat-square&logo=powershell" alt="PowerShell 5.1+" />
   <img src="https://img.shields.io/badge/Tunnel-AmneziaWG%20%7C%20WireGuard-88171A?style=flat-square" alt="AmneziaWG and WireGuard" />
-  <img src="https://img.shields.io/badge/Release-v2.4.3-2EA043?style=flat-square" alt="Release v2.4.3" />
+  <img src="https://img.shields.io/badge/Release-v2.5.1-2EA043?style=flat-square" alt="Release v2.5.1" />
   <img src="https://img.shields.io/badge/License-MIT-blue?style=flat-square" alt="MIT License" />
 </p>
 
 > **面向 Windows 10/11（含家庭版 Home）的一键应用级 Kill Switch（支持 AmneziaWG 3.x 与 WireGuard）。** 将 AI 客户端（Claude、ChatGPT/Codex、Gemini/Antigravity、OpenCode、Grok、Perplexity Comet）、MCP 工具链及指定 AI 浏览器严格锁定在隧道 IP 内（内置 `pktmon` 抓包证明 `0` 泄漏），在 VPN 开启时通过 Windows IFEO（`FilterFullPath`）阻止误开本地直连浏览器，彻底堵住 IPv6 / WebRTC / DNS / S0 待机唤醒 / 杀毒软件 HTTPS 劫持泄漏，并且**绝不会导致 Windows DNS、NLA 或 Wi-Fi 断网变砖**。
 
 ---
+
+## v2.5.1 新特性（互斥锁防并发覆盖、Anthropic-CIDR 强校验、绑定隧道连通性探测）
+
+- **修复 `firewall-policy.ps1` 并发互斥锁缺口：** `LockTunnel`、`LockAWG`、`AllowBackupPIA` 与 `Remove` 现均获取 `Global\VPNGuardLock`，防止 `VPN-Guard-MSIX-Rebuild`（`PT0S` + `Queue`）与 `vpn-watchdog.ps1`/`vpn-toggle.ps1` 并发覆写 WFP 规则。
+- **`Anthropic-CIDR` 显式回读校验与失败直报：** 创建时显式指定 `-InterfaceAlias Any`，写入后通过 `Test-AnthropicCidrLockedToIp` 校验，`vpn-toggle.ps1` 与 `firewall-policy.ps1` 不再静默吞掉 CIDR 失败。
+- **强化 `apply-os-hygiene.ps1`：** `-CleanWinInetProxyOverride` 已纳入 `-All`（`-ChromeAppLocale` 保持显式 opt-in）；解绑 `ms_tcpip6` 后的连通性探测严格绑定隧道 IPv4（`--interface`），避免物理 Wi-Fi 掩盖卡死的隧道；`Test-ChromeAccountValuesLang` 枚举所有真实用户配置（兼容 `SYSTEM`）并使用 `.NET JavaScriptSerializer` + 括号平衡兜底。
+- **`cowork-svc.exe` 全路径覆盖与规范路径日志：** 将 `cowork-svc.exe` 加入 `$names` 及 `Claude-Data`/Roaming/share 扫描，并记录 `Resolve-CanonicalFilePath` 失败日志。
+
+## v2.5.0 新特性（NTFS 联接与 `Claude-Data` WFP、`PT0S` 自动更新防护、Chrome `DualLayer` 与 `WinINET` 卫生）
+
+- **堵住 NTFS Junction / 符号链接绕过（`Resolve-CanonicalFilePath`）：** `VPNGuard-Common.ps1` 通过 Win32 `GetFinalPathNameByHandleW`（`FILE_NAME_NORMALIZED`）解析目标可执行文件的内核规范路径。
+- **Claude Desktop 20.x 内置 `claude-code` 与自动更新加固：** 扫描 `AppData\Local\Claude-Data`、`Roaming\Claude` 与 `.local\share\claude`；将 `VPN-Guard-MSIX-Rebuild` 延迟从 `PT8S` 缩短至 **`PT0S` + `Queue`**；`vpn-watchdog.ps1` 自动补锁新二进制文件；`Anthropic-CIDR` 覆盖全部网卡（`InterfaceAlias=Any`）；COM `HNetCfg.FwPolicy2` 快速路径将刷新耗时缩短至 2–4 秒。
+- **Chrome `DualLayerUserPrefStore`（`account_values.intl`）与 `WinINET` 卫生：** 检测云同步 `account_values.intl` 语言覆写，新增 `-ChromeAppLocale "en-US"`（HKLM `ApplicationLocaleValue`）与 `-CleanWinInetProxyOverride`。
+
+## v2.4.4 新特性（PS 5.1 修复、NTP 时钟校验、防 AI 助手自杀与 `TAI64N` 锁死）
+
+- 修复 Windows PowerShell 5.1 下 `test-zero-leak-pktmon.ps1` 的 `NativeCommandError` 与 `List.ToArray()` 序列化问题；新增 `w32tm` UTC 偏差校验（`> 15` 秒告警）；在主提示词中加入红线 #11（禁止 AI 助手直接执行 `vpn-off.cmd`）与红线 #12（严格 1 个 `.conf` = 1 台设备 + NTP 同步，防止 WireGuard `TAI64N` 长期拒收握手）。
 
 ## v2.4.3 新特性（MSIX 深度 6 扫描、PS 5.1 修复与 `$GuardDir` 自适应）
 
@@ -60,7 +77,7 @@ flowchart TD
 
 ### 方案对比：全局防火墙阻断 vs `Variant B`（本工具包）vs 硬件路由器
 
-| 维度 | 全局 `DefaultOutboundAction = Block` | **本工具包 (`Variant B` v2.4)** | 旁路 OpenWrt / GL.iNet 路由器 |
+| 维度 | 全局 `DefaultOutboundAction = Block` | **本工具包 (`Variant B` v2.5.1)** | 旁路 OpenWrt / GL.iNet 路由器 |
 |---|---|---|---|
 | **VPN 断线或 S0 休眠唤醒** | 极易导致 DNS / Wi-Fi 彻底断网 | AI 与专用浏览器 0 泄漏锁定；Edge 与系统正常在线 | 整个局域网断网，PC 系统无损 |
 | **Windows IPv6 泄漏防护** | 容易漏掉 Happy Eyeballs 或破坏 `::1` | 每个进程 7 个 IPv6 前缀 + 物理网卡关闭 `ms_tcpip6`（保留 `::1`） | 网关层统一阻断 |
@@ -93,12 +110,11 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\scripts\install.ps1 `
   -ConfPath "C:\path\to\your-vpn.conf" -ExpectedLoc US -TunnelName wg-ai
 
 # 第 3 步：应用 Windows 10/11 系统防泄漏配置
-# -All 现在默认把物理 Wi-Fi DNS 留在 DHCP。
-# -All 同时运行 -StripVpnFromPath（从 Machine PATH 去掉 AmneziaWG/WireGuard 目录）。
-# 仅在你明确需要且 ISP 允许向 1.1.1.1 发送 UDP/53 时才加 -SetDnsCloudflare。
+# -All 默认保留物理 Wi-Fi DNS，同时运行 -StripVpnFromPath 与 -CleanWinInetProxyOverride。
+# 可选加 -ChromeAppLocale "en-US" 锁定 Chrome 界面语言；仅在你明确需要且 ISP 允许 UDP/53 到 1.1.1.1 时才加 -SetDnsCloudflare。
 # 注意：Windows GeoId（美国 244）与 Chrome countryid_at_install（美国 21843）编码不同！
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File "C:\ProgramData\VPN-Guard\apply-os-hygiene.ps1" `
-  -All -Timezone "Eastern Standard Time" -GeoId 244
+  -All -Timezone "Eastern Standard Time" -GeoId 244 -ChromeAppLocale "en-US"
 
 # 第 4 步：执行 pktmon 数据包级 0 泄漏实测（同时验证普通 Wi-Fi 保持可用）
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File "C:\ProgramData\VPN-Guard\test-zero-leak-pktmon.ps1"

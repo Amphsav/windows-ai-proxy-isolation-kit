@@ -434,14 +434,38 @@ switch ($Action) {
             Write-Output 'REFUSED: guard is not armed (run install.ps1 first so tunnel service and phase4.ready exist).'
             exit 2
         }
-        Write-Output (Invoke-LockAwgRules)
+        $mutex = Enter-GuardMutex -TimeoutMs 120000
+        if ($null -eq $mutex) {
+            Write-Output 'REFUSED: mutex timeout.'
+            exit 1
+        }
+        try {
+            Write-Output (Invoke-LockAwgRules)
+        } catch {
+            Write-Output ('LOCK_TUNNEL_FAIL ' + $_.Exception.Message)
+            exit 1
+        } finally {
+            Exit-GuardMutex $mutex
+        }
     }
     'LockAWG' {
         if (-not (Test-GuardArmed)) {
             Write-Output 'REFUSED: guard is not armed (run install.ps1 first so tunnel service and phase4.ready exist).'
             exit 2
         }
-        Write-Output (Invoke-LockAwgRules)
+        $mutex = Enter-GuardMutex -TimeoutMs 120000
+        if ($null -eq $mutex) {
+            Write-Output 'REFUSED: mutex timeout.'
+            exit 1
+        }
+        try {
+            Write-Output (Invoke-LockAwgRules)
+        } catch {
+            Write-Output ('LOCK_AWG_FAIL ' + $_.Exception.Message)
+            exit 1
+        } finally {
+            Exit-GuardMutex $mutex
+        }
     }
     'LockSetupPIA' { Invoke-LockSetupPia }
     'AllowBackupPIA' {
@@ -462,15 +486,36 @@ switch ($Action) {
             exit 2
         }
         $mode = Get-AddressMode
-        $aiRes = Invoke-ApplyAiBlock -AllowIp $allow -Mode $mode
-        try { $cidrRes = Invoke-ApplyAnthropicCidrBlock -AllowIp $allow } catch { $cidrRes = 'ANTHROPIC_CIDR_FAIL ' + $_.Exception.Message }
-        Write-Output ($aiRes + ' ' + $cidrRes)
+        $mutex = Enter-GuardMutex -TimeoutMs 120000
+        if ($null -eq $mutex) {
+            Write-Output 'REFUSED: mutex timeout.'
+            exit 1
+        }
+        try {
+            $aiRes = Invoke-ApplyAiBlock -AllowIp $allow -Mode $mode
+            $cidrRes = Invoke-ApplyAnthropicCidrBlock -AllowIp $allow
+            Write-Output ($aiRes + ' ' + $cidrRes)
+        } catch {
+            Write-Output ('ALLOW_BACKUP_PIA_FAIL ' + $_.Exception.Message)
+            exit 1
+        } finally {
+            Exit-GuardMutex $mutex
+        }
     }
     'Status' { Invoke-Status }
     'Remove' {
-        $removed = Invoke-RemoveGuardRules
-        Write-Output ('REMOVED=' + $removed)
-        Write-Output ('OUTBOUND=' + (Get-OutboundSnapshot))
+        $mutex = Enter-GuardMutex -TimeoutMs 120000
+        if ($null -eq $mutex) {
+            Write-Output 'REFUSED: mutex timeout.'
+            exit 1
+        }
+        try {
+            $removed = Invoke-RemoveGuardRules
+            Write-Output ('REMOVED=' + $removed)
+            Write-Output ('OUTBOUND=' + (Get-OutboundSnapshot))
+        } finally {
+            Exit-GuardMutex $mutex
+        }
     }
     'ListTargets' { Invoke-ListTargets }
     'ProbeSyntax' { Invoke-ProbeSyntax }

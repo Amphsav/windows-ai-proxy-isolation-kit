@@ -1,4 +1,4 @@
-# 登录 AI 平台前的 Windows 人工深度核查清单 (v2.4.3 — 通俗图文版)
+# 登录 AI 平台前的 Windows 人工深度核查清单 (v2.5.1 — 通俗图文版)
 
 > 🌐 **语言切换:** [🇺🇸 English](MANUAL-CHECKLIST-EN.md) | [🇷🇺 Русский](MANUAL-CHECKLIST-RU.md) | **🇨🇳 中文**
 >
@@ -51,7 +51,9 @@
    - *自动设置时区：* **关**（已禁用 `tzautoupdate`）。
    - *自动设置时间：* **开**（`W32Time` 运行中）。
    - **隐私和安全性 → 位置：** **关**（阻断 Wi-Fi BSSID 定位）。
-3. 在 `chrome://settings/languages` 中确认首选语言与出口国家一致（如 `English (United States)` `en-US`）→ 🟢 **绿色**。*（Windows 同时保留中文输入法完全正常，不是封号标志。）*
+3. 在 `chrome://settings/languages` 与 `https://httpbin.org/headers` 中确认首选语言与出口国家一致（如 `English (United States)` `en-US`）→ 🟢 **绿色**。*（Windows 同时保留中文输入法完全正常，不是封号标志。）*
+   - **Chrome `DualLayerUserPrefStore` 陷阱（`v2.5.0+`）：** 登录 Google 账号后，云同步的 `account_values.intl.accept_languages` 可能静默覆盖本地 `Preferences.intl`！请直接在 `https://httpbin.org/headers` 核对实际发出的 `Accept-Language`，必要时用 `apply-os-hygiene.ps1 -ChromeAppLocale "en-US"` 锁定 `ApplicationLocaleValue`。
+   - **WinINET `ProxyOverride`：** 确认注册表 `Internet Settings\ProxyOverride` 中无残留国内域名（`v2.5.1` 已在 `apply-os-hygiene.ps1 -All` 中自动清理）。
 
 ---
 

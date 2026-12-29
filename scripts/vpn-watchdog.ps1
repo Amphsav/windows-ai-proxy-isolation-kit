@@ -129,7 +129,9 @@ function Invoke-WatchdogBody {
                         (Join-Path $profPath '.local\share\claude')
                     )) {
                         if (Test-Path -LiteralPath $cdRoot) {
-                            foreach ($hit in @(Invoke-DirCapture -Root $cdRoot -Leaf 'claude*.exe')) { $claudeExes.Add($hit) | Out-Null }
+                            foreach ($leafPat in @('claude*.exe', 'cowork-svc.exe')) {
+                                foreach ($hit in @(Invoke-DirCapture -Root $cdRoot -Leaf $leafPat)) { $claudeExes.Add($hit) | Out-Null }
+                            }
                         }
                     }
                 }

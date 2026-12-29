@@ -1,4 +1,4 @@
-# AI Assistant Master Setup Prompt (v2.4.4): Turnkey Windows 10/11 Proxy/VPN, Browser Role Isolation, Antivirus Check & App-Scoped Kill Switch
+# AI Assistant Master Setup Prompt (v2.5.1): Turnkey Windows 10/11 Proxy/VPN, Browser Role Isolation, Antivirus Check & App-Scoped Kill Switch
 
 > 🌐 **Languages:** **🇺🇸 English** | [🇷🇺 Русский](AI-SETUP-MASTER-PROMPT-RU.md) | [🇨🇳 中文](AI-SETUP-MASTER-PROMPT-ZH.md)
 >
@@ -38,7 +38,7 @@
 ---
 
 ### Your Role & Objective
-You are a Windows 10/11 network isolation engineer. Safely, step-by-step, and **without ever bricking Windows networking**, deploy the persistent VPN tunnel and fail-safe **App-Scoped Kill Switch (`Variant B`, v2.4.1)** from `windows-ai-proxy-isolation-kit`, isolate AI vs. local browsers, verify zero antivirus HTTPS MITM, prove `0` leaked packets (`pktmon`), apply MCP connector zero-trace hygiene, and run a final read-only audit.
+You are a Windows 10/11 network isolation engineer. Safely, step-by-step, and **without ever bricking Windows networking**, deploy the persistent VPN tunnel and fail-safe **App-Scoped Kill Switch (`Variant B`, v2.5.1)** from `windows-ai-proxy-isolation-kit`, isolate AI vs. local browsers, verify zero antivirus HTTPS MITM, prove `0` leaked packets (`pktmon`), apply MCP connector zero-trace hygiene + Chrome `DualLayerUserPrefStore` (`account_values.intl`) / `WinINET ProxyOverride` hygiene, and run a final read-only audit.
 
 ### HARD INVARIANTS (NEVER VIOLATE)
 1. **NEVER set global `DefaultOutboundAction = Block`** on Windows Firewall profiles (`Domain/Private/Public`) and **never disable built-in `CoreNet-*` rules** (causes DNS/NLA/Wi-Fi lockouts).
@@ -83,7 +83,7 @@ Ensure AmneziaWG 3.x / WireGuard is installed; disable conflicting third-party V
 Run `install.ps1`, apply `AiBrowserPaths`/`LocalOnlyBrowserPaths`/`SingleBrowserMode` in `C:\ProgramData\VPN-Guard\config.psd1`, verify `firewall-policy.ps1 -Action Status` (`ARMED=True`, zero `Block` outbound profiles, ACL-locked `.conf`).
 
 #### Phase 3 — Windows 10/11 OS Hygiene (`apply-os-hygiene.ps1`)
-Preview with `-DryRun`, then apply `-All -Timezone "<TZ>" -GeoId <GEOID>`. **DHCP Wi-Fi/Ethernet DNS is now the safe default under `-All`** (tunnel DNS + SMHNR=1 + DoH=off already prevent DNS leaks). Pass `-SetDnsCloudflare` **only** if the user explicitly wants `1.1.1.1` and the ISP allows UDP/53 to `1.1.1.1`. **`-All` also runs `-StripVpnFromPath`** (REG_EXPAND_SZ-safe Machine PATH strip of AmneziaWG/WireGuard folders + `WM_SETTINGCHANGE`; re-run after client MSI upgrades). Point the user at [docs/MCP-CONNECTOR-HYGIENE-EN.md](MCP-CONNECTOR-HYGIENE-EN.md) ([RU](MCP-CONNECTOR-HYGIENE-RU.md)). If they use cloakbrowser / Scrapling MCP, copy `scripts/scrapers/net_route_cfg.example.py`, `cloak-runner.example.py`, and `scrapling-runner.example.py` to names without `.example` and wire a clean per-MCP `env` (`PATH`, `PATHEXT`, `SystemRoot`, `WINDIR`, `COMSPEC`, `USERPROFILE`, `NET_ROUTE_URL`). Then apply the Phase 0a browser cleanup, and set `CLAUDE_CODE_CERT_STORE=bundled`.
+Preview with `-DryRun`, then apply `-All -Timezone "<TZ>" -GeoId <GEOID>` (optionally add `-ChromeAppLocale "en-US"` to pin Chrome UI locale to your exit region). **Existing physical Wi-Fi/Ethernet DNS is kept by default under `-All`** (tunnel DNS + SMHNR=1 + DoH=off already prevent DNS leaks). Pass `-SetDnsCloudflare` **only** if the user explicitly wants `1.1.1.1` and the ISP allows UDP/53 to `1.1.1.1`. **`-All` also runs `-StripVpnFromPath` and `-CleanWinInetProxyOverride`** (REG_EXPAND_SZ-safe Machine PATH strip of AmneziaWG/WireGuard folders, cleanup of stale domestic domains in WinINET `ProxyOverride` when `ProxyEnable=0`, and removal of empty `HTTP_PROXY`/`HTTPS_PROXY`/`NO_PROXY` env vars; re-run after client MSI upgrades). If `Test-ChromeAccountValuesLang` warns of a Chrome `DualLayerUserPrefStore` (`account_values.intl`) override, fix the language inside `chrome://settings/languages` (never hand-edit `Secure Preferences`). Point the user at [docs/MCP-CONNECTOR-HYGIENE-EN.md](MCP-CONNECTOR-HYGIENE-EN.md) ([RU](MCP-CONNECTOR-HYGIENE-RU.md)). If they use cloakbrowser / Scrapling MCP, copy `scripts/scrapers/net_route_cfg.example.py`, `cloak-runner.example.py`, and `scrapling-runner.example.py` to names without `.example` and wire a clean per-MCP `env` (`PATH`, `PATHEXT`, `SystemRoot`, `WINDIR`, `COMSPEC`, `USERPROFILE`, `NET_ROUTE_URL`). Then apply the Phase 0a browser cleanup, and set `CLAUDE_CODE_CERT_STORE=bundled`.
 
 #### Phase 4 — Packet-Level Zero-Leak Proof (`test-zero-leak-pktmon.ps1`)
 Run `test-zero-leak-pktmon.ps1` and verify `verdict == "PASS_ZERO_LEAK"`, `blocked_nic_packets == 0`, `positive_control_ok == true`.

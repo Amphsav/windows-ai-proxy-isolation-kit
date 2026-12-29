@@ -1,4 +1,4 @@
-# VPN-Guard v2.4 Turnkey Installer (Variant B - Non-Bricking App-Scoped Kill Switch)
+# VPN-Guard v2.5.1 Turnkey Installer (Variant B - Non-Bricking App-Scoped Kill Switch)
 # Takes ANY WireGuard or AmneziaWG .conf file and safely configures:
 #   0. Windows System Restore Point + pre-install snapshot + Desktop EMERGENCY RESTORE INTERNET shortcut
 #   1. Admin-protected C:\ProgramData\VPN-Guard\ with locked .conf ACL (SYSTEM + Administrators only)
@@ -667,8 +667,8 @@ if (-not $SkipShortcuts) {
 Write-GuardLog 'install.log' ('INSTALL_OK client=' + $resolvedClient + ' svc=' + $tunnelSvc + ' ip=' + $parsedIp + ' ' + (Format-TracePublic $lastTrace))
 Write-Output '=== INSTALL_COMPLETE_OK ==='
 Write-Output 'Next recommended steps:'
-Write-Output ('  1. OS Hygiene:   powershell.exe -NoProfile -ExecutionPolicy Bypass -File "' + (Join-Path $GuardDir 'apply-os-hygiene.ps1') + '" -All -Timezone "Eastern Standard Time" -GeoId 244')
-Write-Output '     (DHCP Wi-Fi DNS is now the safe default. Pass -SetDnsCloudflare only if your ISP allows UDP/53 to 1.1.1.1.)'
+Write-Output ('  1. OS Hygiene:   powershell.exe -NoProfile -ExecutionPolicy Bypass -File "' + (Join-Path $GuardDir 'apply-os-hygiene.ps1') + '" -All -Timezone "Eastern Standard Time" -GeoId 244 -ChromeAppLocale "en-US"')
+Write-Output '     (-All includes -StripVpnFromPath and -CleanWinInetProxyOverride; DHCP Wi-Fi DNS is kept. -ChromeAppLocale is optional; pass -SetDnsCloudflare only if your ISP allows UDP/53 to 1.1.1.1.)'
 Write-Output ('  2. Zero-Leak:    powershell.exe -NoProfile -ExecutionPolicy Bypass -File "' + (Join-Path $GuardDir 'test-zero-leak-pktmon.ps1') + '"')
-Write-Output '  3. Browser check: follow docs\MANUAL-VERIFICATION-GUIDE-RU.md BEFORE opening Claude/ChatGPT.'
+Write-Output '  3. Browser check: follow docs\MANUAL-CHECKLIST-EN.md (or MANUAL-CHECKLIST-RU.md / ZH.md) BEFORE opening Claude/ChatGPT.'
 Write-Output '  4. Rescue button: keep EMERGENCY RESTORE INTERNET on the Desktop. If internet dies, double-click it (or run EMERGENCY-RESTORE-INTERNET.cmd).'

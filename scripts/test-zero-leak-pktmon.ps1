@@ -1,12 +1,13 @@
-# VPN-Guard v2 Packet-Level Zero-Leak Proof (pktmon)
+# VPN-Guard v2.5.1 Packet-Level Zero-Leak Proof (pktmon)
 # Proves mathematically & at packet level that when the VPN tunnel is stopped:
-#   1. Blocked AI runtimes (python.exe / node.exe) get WinError 10013 / EACCES and emit ZERO packets on the physical NIC.
+#   1. Blocked AI runtimes (python.exe / node.exe) get WinError 10013 / EACCES and emit ZERO TCP packets to 1.1.1.1:443 on the physical NIC.
+#      (Note: pktmon filters 1.1.1.1:443 TCP for deterministic positive/negative proof; UDP/QUIC/ICMP enforcement is provided by WFP Protocol=Any rules and verified via WebRTC/IPv6 browser checks.)
 #   2. Unblocked OS traffic (positive control) emits packets normally AND pktmon sees them (guards against broken capture filters).
 #   3. Enumerates additional AI egress surfaces (MSIX Claude Desktop, Chrome, MCP wrappers, Hyper-V vSwitch) without hard dependencies.
 #   4. Safely restores the VPN tunnel immediately in the finally{} block.
 #
-# Usage (Run PowerShell as Administrator):
-#   powershell.exe -NoProfile -ExecutionPolicy Bypass -File "C:\ProgramData\VPN-Guard\test-zero-leak-pktmon.ps1"
+# Usage (Run PowerShell as Administrator from $GuardDir, e.g. C:\ProgramData\VPN-Guard\):
+#   powershell.exe -NoProfile -ExecutionPolicy Bypass -File ".\test-zero-leak-pktmon.ps1"
 
 param(
     [string]$ReportPath = ''

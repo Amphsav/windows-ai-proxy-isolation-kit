@@ -1,4 +1,4 @@
-# Comprehensive Manual PC Verification Checklist Before Signing Into AI Platforms (v2.4.3 — Plain-Language Human Guide)
+# Comprehensive Manual PC Verification Checklist Before Signing Into AI Platforms (v2.5.1 — Plain-Language Human Guide)
 
 > 🌐 **Languages:** **🇺🇸 English** | [🇷🇺 Русский](MANUAL-CHECKLIST-RU.md) | [🇨🇳 中文](MANUAL-CHECKLIST-ZH.md)
 >
@@ -51,8 +51,10 @@ Browser-built-in DNS-over-HTTPS (DoH) or Windows parallel DNS (SMHNR) can leak y
    - *Set time zone automatically:* **OFF** (`tzautoupdate` disabled).
    - *Set time automatically:* **ON** (`W32Time` running).
    - **Privacy & security → Location:** **OFF** (blocks Wi-Fi BSSID triangulation).
-3. In `chrome://settings/languages`:
+3. In `chrome://settings/languages` and `https://httpbin.org/headers`:
    - Top language matches exit country (e.g., `English (United States)` `en-US`) → 🟢 **GREEN**. *(Having a secondary keyboard layout installed in Windows is normal and not a ban signal.)*
+   - **Chrome `DualLayerUserPrefStore` trap (`v2.5.0+`):** when signed into Google in Chrome, cloud-synced `account_values.intl.accept_languages` can silently override local `Preferences.intl`! Verify the live `Accept-Language` header at `https://httpbin.org/headers` and optionally pin UI locale via `apply-os-hygiene.ps1 -ChromeAppLocale "en-US"` (`ApplicationLocaleValue`).
+   - **WinINET `ProxyOverride`:** confirm no stale domestic domains remain in `Internet Settings\ProxyOverride` (automatically cleaned in `v2.5.1` under `apply-os-hygiene.ps1 -All` via `-CleanWinInetProxyOverride`).
 
 ---
 

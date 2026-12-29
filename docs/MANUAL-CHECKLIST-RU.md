@@ -1,4 +1,4 @@
-# Подробный ручной чек-лист проверки ПК перед входом в ИИ (v2.4.3 — для человека, простым языком)
+# Подробный ручной чек-лист проверки ПК перед входом в ИИ (v2.5.1 — для человека, простым языком)
 
 > 🌐 **Languages:** [🇺🇸 English](MANUAL-CHECKLIST-EN.md) | **🇷🇺 Русский** | [🇨🇳 中文](MANUAL-CHECKLIST-ZH.md)
 >
@@ -53,8 +53,10 @@
    - *Автоматически определять часовой пояс:* **ВЫКЛ** (служба `tzautoupdate` отключена).
    - *Устанавливать время автоматически:* **ВКЛ** (служба `W32Time` работает).
    - **Конфиденциальность и защита → Расположение:** **ВЫКЛ** (закрывает определение координат по Wi-Fi BSSID).
-3. Проверь язык в ИИ-браузере (`chrome://settings/languages`):
+3. Проверь язык в ИИ-браузере (`chrome://settings/languages`) и заголовки (`https://httpbin.org/headers`):
    - На первом месте язык страны выхода (например, **English (United States)** `en-US` для США) → 🟢 **ЗЕЛЁНЫЙ**. *(Русская раскладка клавиатуры в Windows рядом с `en-US` допустима и НЕ является флагом бана.)*
+   - **Ловушка Chrome `DualLayerUserPrefStore` (`v2.5.0+`):** если ты вошла в Google-аккаунт в Chrome, облачный ключ `account_values.intl.accept_languages` может молча перебивать локальный `Preferences.intl` и слать `Accept-Language: ru,...`! Сверь фактический заголовок `Accept-Language` на `https://httpbin.org/headers` и при необходимости задай политику `ApplicationLocaleValue = "en-US"` (`apply-os-hygiene.ps1 -ChromeAppLocale "en-US"`).
+   - **WinINET `ProxyOverride`:** убедись, что в реестре `Internet Settings\ProxyOverride` не остались старые домашние домены (в `v2.5.1` чистится автоматически под `-All` через `-CleanWinInetProxyOverride`).
 
 ---
 

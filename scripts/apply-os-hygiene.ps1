@@ -17,6 +17,11 @@
 #     (MSI wireguard.wxs Part=last re-appends them; re-run after client upgrades). Safe for VPN-Guard:
 #     scripts use absolute $script:TunnelGui / $script:TunnelCli, the tunnel service ImagePath is a
 #     full quoted path, and wintun.dll lives in the application folder (SafeDllSearchMode).
+#   - CleanWinInetProxyOverride : Included in -All (v2.5.1). When ProxyEnable=0, backs up and resets stale
+#     domestic domains in WinINET ProxyOverride to "localhost;127.*;*.local;<local>", and removes empty
+#     User HTTP_PROXY/HTTPS_PROXY/NO_PROXY env vars that can break CLI libraries.
+#   - ChromeAppLocale        : OPT-IN (e.g. -ChromeAppLocale "en-US"). Sets HKLM Chrome ApplicationLocaleValue
+#     policy so Chrome UI locale matches your VPN exit country (keep explicit because ExpectedLoc varies).
 #
 # Common Timezone / GeoId presets:
 #   US East (NY/FL/MIA): -Timezone "Eastern Standard Time"  -GeoId 244
@@ -60,6 +65,9 @@ if ([string]::IsNullOrWhiteSpace($GuardDir)) {
 }
 
 $ErrorActionPreference = 'Stop'
+if (Get-Variable -Name PSNativeCommandUseErrorActionPreference -ErrorAction SilentlyContinue) {
+    $PSNativeCommandUseErrorActionPreference = $false
+}
 
 function Test-IsAdmin {
     $id = [Security.Principal.WindowsIdentity]::GetCurrent()
@@ -125,35 +133,120 @@ function Test-ClaudeEnvTraps {
     if (-not $warned) { Write-Output 'T-04 env-trap scan: OK (no falsy non-empty values on trap vars).' }
 }
 
+function Get-HygieneChromeUserDataDirs {
+    $dirs = New-Object System.Collections.Generic.List[string]
+    $seen = @{}
+    $addDir = {
+        param([string]$PathCandidate)
+        if ([string]::IsNullOrWhiteSpace($PathCandidate)) { return }
+        $ud = Join-Path $PathCandidate 'AppData\Local\Google\Chrome\User Data'
+        if ((Test-Path -LiteralPath $ud) -and (-not $seen.ContainsKey($ud.ToLowerInvariant()))) {
+            $seen[$ud.ToLowerInvariant()] = $true
+            $dirs.Add($ud) | Out-Null
+        }
+    }
+    try {
+        $pl = Get-ChildItem 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\ProfileList' -ErrorAction SilentlyContinue
+        foreach ($item in @($pl)) {
+            if ($item.PSChildName -notlike 'S-1-5-21-*') { continue }
+            $p = (Get-ItemProperty -Path $item.PSPath -Name 'ProfileImagePath' -ErrorAction SilentlyContinue).ProfileImagePath
+            if (-not [string]::IsNullOrWhiteSpace($p)) { & $addDir $p }
+        }
+    } catch { }
+    if (-not [string]::IsNullOrWhiteSpace($env:USERPROFILE)) { & $addDir $env:USERPROFILE }
+    return $dirs.ToArray()
+}
+
 function Test-ChromeAccountValuesLang {
-    # v2.5.0: Chrome DualLayerUserPrefStore stores cloud-synced account_values.intl
+    # v2.5.1: Chrome DualLayerUserPrefStore stores cloud-synced account_values.intl
     # which silently overrides local Preferences.intl.accept_languages when signed into Google!
-    $ud = Join-Path $env:LOCALAPPDATA 'Google\Chrome\User Data'
-    if (-not (Test-Path -LiteralPath $ud)) { return }
+    # Enumerates all interactive user profiles (works even when run under SYSTEM) and uses
+    # .NET JavaScriptSerializer (no PS 5.1 2MB ConvertFrom-Json cap) with a balanced-brace fallback.
+    $userDataDirs = @(Get-HygieneChromeUserDataDirs)
+    if ($userDataDirs.Count -eq 0) { return }
+    $jsSer = $null
+    try {
+        Add-Type -AssemblyName System.Web.Extensions -ErrorAction Stop
+        $jsSer = New-Object System.Web.Script.Serialization.JavaScriptSerializer
+        $jsSer.MaxJsonLength = [int]::MaxValue
+    } catch { $jsSer = $null }
     $warned = $false
     $parseFailed = 0
-    foreach ($dir in @(Get-ChildItem -LiteralPath $ud -Directory -ErrorAction SilentlyContinue | Where-Object { $_.Name -eq 'Default' -or $_.Name -like 'Profile *' })) {
-        $pf = Join-Path $dir.FullName 'Preferences'
-        if (-not (Test-Path -LiteralPath $pf)) { continue }
-        try {
-            $raw = [System.IO.File]::ReadAllText($pf)
-            $localAccept = ''
-            $acctAccept = ''
+    foreach ($ud in $userDataDirs) {
+        foreach ($dir in @(Get-ChildItem -LiteralPath $ud -Directory -ErrorAction SilentlyContinue | Where-Object { $_.Name -eq 'Default' -or $_.Name -like 'Profile *' })) {
+            $pf = Join-Path $dir.FullName 'Preferences'
+            if (-not (Test-Path -LiteralPath $pf)) { continue }
             try {
-                $j = $raw | ConvertFrom-Json -ErrorAction Stop
-                $localAccept = if ($j.intl) { [string]$j.intl.accept_languages } else { '' }
-                $acctAccept = if ($j.account_values -and $j.account_values.intl) { [string]$j.account_values.intl.accept_languages } else { '' }
-            } catch {
-                # PS 5.1 ConvertFrom-Json can fail on large Chrome Preferences; fall back to targeted regex
-                if ($raw -match '"account_values"\s*:\s*\{[\s\S]{0,4000}?"intl"\s*:\s*\{[^}]*"accept_languages"\s*:\s*"([^"]+)"') { $acctAccept = $Matches[1] }
-                if ($raw -match '(?<!"account_values":\{)"intl"\s*:\s*\{[^}]*"accept_languages"\s*:\s*"([^"]+)"') { $localAccept = $Matches[1] }
-                if ([string]::IsNullOrWhiteSpace($acctAccept) -and [string]::IsNullOrWhiteSpace($localAccept)) { $parseFailed++ }
-            }
-            if ((-not [string]::IsNullOrWhiteSpace($acctAccept)) -and (-not [string]::IsNullOrWhiteSpace($localAccept)) -and ($acctAccept -ne $localAccept)) {
-                Write-Warning ('Chrome DualLayerUserPrefStore mismatch in ' + $dir.Name + ': account_values.intl.accept_languages="' + $acctAccept + '" overrides local "' + $localAccept + '". Fix inside chrome://settings/languages while Chrome is open (do NOT hand-edit Secure Preferences).')
-                $warned = $true
-            }
-        } catch { $parseFailed++ }
+                $raw = [System.IO.File]::ReadAllText($pf)
+                $localAccept = ''
+                $acctAccept = ''
+                $parsedOk = $false
+                if ($null -ne $jsSer) {
+                    try {
+                        $obj = $jsSer.DeserializeObject($raw)
+                        if ($obj -is [System.Collections.IDictionary]) {
+                            if ($obj.ContainsKey('intl') -and ($obj['intl'] -is [System.Collections.IDictionary]) -and $obj['intl'].ContainsKey('accept_languages')) {
+                                $localAccept = [string]$obj['intl']['accept_languages']
+                            }
+                            if ($obj.ContainsKey('account_values') -and ($obj['account_values'] -is [System.Collections.IDictionary])) {
+                                $av = $obj['account_values']
+                                if ($av.ContainsKey('intl') -and ($av['intl'] -is [System.Collections.IDictionary]) -and $av['intl'].ContainsKey('accept_languages')) {
+                                    $acctAccept = [string]$av['intl']['accept_languages']
+                                }
+                            }
+                            $parsedOk = $true
+                        }
+                    } catch { $parsedOk = $false }
+                }
+                if (-not $parsedOk) {
+                    try {
+                        $j = $raw | ConvertFrom-Json -ErrorAction Stop
+                        $localAccept = if ($j.intl) { [string]$j.intl.accept_languages } else { '' }
+                        $acctAccept = if ($j.account_values -and $j.account_values.intl) { [string]$j.account_values.intl.accept_languages } else { '' }
+                        $parsedOk = $true
+                    } catch {
+                        # Balanced-brace fallback for account_values (handles pretty-printed JSON and large objects)
+                        $mAv = [regex]::Match($raw, '"account_values"\s*:\s*\{')
+                        if ($mAv.Success) {
+                            $startIdx = $mAv.Index + $mAv.Length - 1
+                            $depth = 0
+                            $inStr = $false
+                            $esc = $false
+                            $endIdx = -1
+                            for ($i = $startIdx; $i -lt $raw.Length; $i++) {
+                                $ch = $raw[$i]
+                                if ($inStr) {
+                                    if ($esc) { $esc = $false }
+                                    elseif ($ch -eq '\') { $esc = $true }
+                                    elseif ($ch -eq '"') { $inStr = $false }
+                                } else {
+                                    if ($ch -eq '"') { $inStr = $true }
+                                    elseif ($ch -eq '{') { $depth++ }
+                                    elseif ($ch -eq '}') { $depth--; if ($depth -eq 0) { $endIdx = $i; break } }
+                                }
+                            }
+                            if ($endIdx -gt $startIdx) {
+                                $avBlock = $raw.Substring($startIdx, $endIdx - $startIdx + 1)
+                                $mAcct = [regex]::Match($avBlock, '"intl"\s*:\s*\{[^}]*"accept_languages"\s*:\s*"([^"]+)"')
+                                if ($mAcct.Success) { $acctAccept = $mAcct.Groups[1].Value }
+                                $outside = $raw.Remove($mAv.Index, ($endIdx - $mAv.Index + 1))
+                                $mLoc = [regex]::Match($outside, '"intl"\s*:\s*\{[^}]*"accept_languages"\s*:\s*"([^"]+)"')
+                                if ($mLoc.Success) { $localAccept = $mLoc.Groups[1].Value }
+                                $parsedOk = $true
+                            }
+                        } else {
+                            $mLoc = [regex]::Match($raw, '"intl"\s*:\s*\{[^}]*"accept_languages"\s*:\s*"([^"]+)"')
+                            if ($mLoc.Success) { $localAccept = $mLoc.Groups[1].Value; $parsedOk = $true }
+                        }
+                        if (-not $parsedOk) { $parseFailed++ }
+                    }
+                }
+                if ((-not [string]::IsNullOrWhiteSpace($acctAccept)) -and (-not [string]::IsNullOrWhiteSpace($localAccept)) -and ($acctAccept -ne $localAccept)) {
+                    Write-Warning ('Chrome DualLayerUserPrefStore mismatch in ' + $dir.Name + ': account_values.intl.accept_languages="' + $acctAccept + '" overrides local "' + $localAccept + '". Fix inside chrome://settings/languages while Chrome is open (do NOT hand-edit Secure Preferences).')
+                    $warned = $true
+                }
+            } catch { $parseFailed++ }
+        }
     }
     if (-not $warned -and $parseFailed -eq 0) { Write-Output 'Chrome account_values.intl scan: OK (no cloud language override detected).' }
     elseif ($parseFailed -gt 0) { Write-Warning ('Chrome account_values.intl scan: ' + $parseFailed + ' profile(s) could not be parsed cleanly.') }
@@ -177,6 +270,7 @@ if ($All) {
     $ConfigureEdgePolicies = $true
     $DisableBrowserAutostart = $true
     $StripVpnFromPath = $true
+    $CleanWinInetProxyOverride = $true
 }
 
 function Step-Log {
@@ -315,20 +409,38 @@ if ($DisableIPv6) {
             $runningTun = @($tunSvcs | Where-Object { $_.Status -eq 'Running' })
             if ($runningTun.Count -gt 0) {
                 $curlExe = Join-Path $env:SystemRoot 'System32\curl.exe'
-                $liveOk = $false
-                if (Test-Path -LiteralPath $curlExe) {
+                foreach ($svc in $runningTun) {
+                    $liveOk = $false
+                    # v2.5.1: bind probe strictly to the tunnel adapter IPv4 so physical Wi-Fi never masks a stalled tunnel.
+                    $tunAlias = if ($svc.Name -match '\$(.+)$') { $Matches[1] } else { $svc.Name }
+                    $tunIp = $null
                     try {
-                        $cp = Start-Process -FilePath $curlExe -ArgumentList @('--noproxy','*','-4','--max-time','6','-sI','https://www.cloudflare.com/cdn-cgi/trace') -Wait -PassThru -WindowStyle Hidden
-                        if ($cp.ExitCode -eq 0) { $liveOk = $true }
+                        $ipObj = Get-NetIPAddress -InterfaceAlias $tunAlias -AddressFamily IPv4 -ErrorAction SilentlyContinue | Select-Object -First 1
+                        if ($null -ne $ipObj) { $tunIp = [string]$ipObj.IPAddress }
                     } catch { }
-                }
-                if (-not $liveOk) {
-                    foreach ($svc in $runningTun) {
-                        Step-Log 'TUNNEL' ('restarting ' + $svc.Name + ' after ms_tcpip6 bounce (connectivity probe stalled)')
-                        try { Restart-Service -Name $svc.Name -Force -ErrorAction SilentlyContinue } catch { }
+                    if ([string]::IsNullOrWhiteSpace($tunIp)) {
+                        try {
+                            $fallbackAd = Get-NetAdapter -ErrorAction SilentlyContinue | Where-Object {
+                                ($_.Status -eq 'Up') -and (($_.InterfaceDescription -match 'WireGuard|Amnezia|Wintun|sing-box') -or ($_.Name -eq $tunAlias))
+                            } | Select-Object -First 1
+                            if ($null -ne $fallbackAd) {
+                                $ipObj2 = Get-NetIPAddress -InterfaceIndex $fallbackAd.ifIndex -AddressFamily IPv4 -ErrorAction SilentlyContinue | Select-Object -First 1
+                                if ($null -ne $ipObj2) { $tunIp = [string]$ipObj2.IPAddress }
+                            }
+                        } catch { }
                     }
-                } else {
-                    Step-Log 'TUNNEL' 'post-ipv6-unbind live connectivity verified OK'
+                    if ((-not [string]::IsNullOrWhiteSpace($tunIp)) -and (Test-Path -LiteralPath $curlExe)) {
+                        try {
+                            $cp = Start-Process -FilePath $curlExe -ArgumentList @('--noproxy','*','-4','--interface',$tunIp,'--max-time','6','-sI','https://www.cloudflare.com/cdn-cgi/trace') -Wait -PassThru -WindowStyle Hidden
+                            if ($cp.ExitCode -eq 0) { $liveOk = $true }
+                        } catch { }
+                    }
+                    if (-not $liveOk) {
+                        Step-Log 'TUNNEL' ('restarting ' + $svc.Name + ' after ms_tcpip6 bounce (tunnel-bound probe stalled)')
+                        try { Restart-Service -Name $svc.Name -Force -ErrorAction SilentlyContinue } catch { }
+                    } else {
+                        Step-Log 'TUNNEL' ('post-ipv6-unbind tunnel-bound connectivity verified OK (' + $tunAlias + ')')
+                    }
                 }
             }
         }

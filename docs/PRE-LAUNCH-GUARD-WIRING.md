@@ -95,7 +95,7 @@ fresh baseline — not stale `kind=UNBOUND` from last boot.
 - The watchdog refresh is a 3-line try/catch block; comment it out or set an env var gate if needed. The main
   watchdog verdict logic is unchanged — disabling the refresh only means the baseline JSON ages.
 
-## Known limitations (v2.3)
+## Known limitations (v2.3–v2.5.1)
 
 - **No hard enforcement.** A user who double-clicks the raw `claude.exe` or the MSIX tile bypasses the wrapper.
   This is by design (minimal Admin footprint, no IFEO/AppLocker). AppLocker enforcement is tracked as T-12-III

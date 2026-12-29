@@ -1,4 +1,4 @@
-# VPN-Guard v2.4.3 button handler (config-driven, v2.4.3-zero-brick).
+# VPN-Guard v2.5.1 button handler (config-driven, v2.5.1-zero-brick).
 # Only parameter: -Action On, Off, or BackupPIA (optional -SkipKillProcesses for automated self-test only).
 # NEVER sets DefaultOutboundAction=Block. Wi-Fi and Edge stay alive on Off and on failed On.
 
@@ -41,7 +41,7 @@ function Invoke-ToggleOn {
     if ($script:BackupPiaEnabled -or (Test-Path -LiteralPath $script:Piactl)) {
         Stop-PiaSoft
     }
-    if (-not (Test-AiBlockLockedToIp -ExpectedIp $script:TunnelIp)) {
+    if ((-not (Test-AiBlockLockedToIp -ExpectedIp $script:TunnelIp)) -or (-not (Test-AnthropicCidrLockedToIp -ExpectedIp $script:TunnelIp))) {
         Invoke-LockAwgRules | Out-Null
     }
     Invoke-ApplyLocalOnlyBlock -TunnelIp $script:TunnelIp | Out-Null
@@ -121,7 +121,7 @@ function Invoke-ToggleOff {
         Stop-AiProcesses -IncludeChrome -ConfirmKill | Out-Null
         $killTag = ('killed-exit=' + $script:LastGuardExit)
     }
-    if (-not (Test-AiBlockLockedToIp -ExpectedIp $script:TunnelIp)) {
+    if ((-not (Test-AiBlockLockedToIp -ExpectedIp $script:TunnelIp)) -or (-not (Test-AnthropicCidrLockedToIp -ExpectedIp $script:TunnelIp))) {
         Invoke-LockAwgRules | Out-Null
     }
     $stopErr = ''
@@ -177,12 +177,18 @@ function Invoke-ToggleBackup {
     }
     $mode = Get-AddressMode
     $applied = Invoke-ApplyAiBlock -AllowIp $allow -Mode $mode
-    try { Invoke-ApplyAnthropicCidrBlock -AllowIp $allow | Out-Null } catch { }
+    try {
+        $cidrApplied = Invoke-ApplyAnthropicCidrBlock -AllowIp $allow
+    } catch {
+        Write-GuardLog 'vpn-toggle.log' ('BACKUP failed anthropic-cidr err=' + $_.Exception.Message)
+        Write-Output ('BACKUP FAILED: Anthropic-CIDR update failed (' + $_.Exception.Message + ').')
+        exit 1
+    }
     Invoke-ApplyLocalOnlyBlock -TunnelIp $allow | Out-Null
     Enable-LocalBrowserLaunchBlock | Out-Null
     Set-LocalLaunchBlockFlag
     Clear-DnsClientCache -ErrorAction SilentlyContinue
-    Write-GuardLog 'vpn-toggle.log' ('BACKUP confirmed ' + $public + ' ' + $applied)
+    Write-GuardLog 'vpn-toggle.log' ('BACKUP confirmed ' + $public + ' ' + $applied + ' ' + $cidrApplied)
     Write-Output ('BACKUP OK (PIA): ' + $public)
 }
 
