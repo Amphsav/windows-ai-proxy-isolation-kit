@@ -43,6 +43,8 @@ param(
     [switch]$DisableBrowserAutostart,
     [switch]$UseDhcpWifiDns,
     [switch]$StripVpnFromPath,
+    [string]$ChromeAppLocale = '',
+    [switch]$CleanWinInetProxyOverride,
     [string]$Timezone = '',
     [int]$GeoId = 0,
     [string]$GuardDir = '',
@@ -123,8 +125,43 @@ function Test-ClaudeEnvTraps {
     if (-not $warned) { Write-Output 'T-04 env-trap scan: OK (no falsy non-empty values on trap vars).' }
 }
 
+function Test-ChromeAccountValuesLang {
+    # v2.5.0: Chrome DualLayerUserPrefStore stores cloud-synced account_values.intl
+    # which silently overrides local Preferences.intl.accept_languages when signed into Google!
+    $ud = Join-Path $env:LOCALAPPDATA 'Google\Chrome\User Data'
+    if (-not (Test-Path -LiteralPath $ud)) { return }
+    $warned = $false
+    $parseFailed = 0
+    foreach ($dir in @(Get-ChildItem -LiteralPath $ud -Directory -ErrorAction SilentlyContinue | Where-Object { $_.Name -eq 'Default' -or $_.Name -like 'Profile *' })) {
+        $pf = Join-Path $dir.FullName 'Preferences'
+        if (-not (Test-Path -LiteralPath $pf)) { continue }
+        try {
+            $raw = [System.IO.File]::ReadAllText($pf)
+            $localAccept = ''
+            $acctAccept = ''
+            try {
+                $j = $raw | ConvertFrom-Json -ErrorAction Stop
+                $localAccept = if ($j.intl) { [string]$j.intl.accept_languages } else { '' }
+                $acctAccept = if ($j.account_values -and $j.account_values.intl) { [string]$j.account_values.intl.accept_languages } else { '' }
+            } catch {
+                # PS 5.1 ConvertFrom-Json can fail on large Chrome Preferences; fall back to targeted regex
+                if ($raw -match '"account_values"\s*:\s*\{[\s\S]{0,4000}?"intl"\s*:\s*\{[^}]*"accept_languages"\s*:\s*"([^"]+)"') { $acctAccept = $Matches[1] }
+                if ($raw -match '(?<!"account_values":\{)"intl"\s*:\s*\{[^}]*"accept_languages"\s*:\s*"([^"]+)"') { $localAccept = $Matches[1] }
+                if ([string]::IsNullOrWhiteSpace($acctAccept) -and [string]::IsNullOrWhiteSpace($localAccept)) { $parseFailed++ }
+            }
+            if ((-not [string]::IsNullOrWhiteSpace($acctAccept)) -and (-not [string]::IsNullOrWhiteSpace($localAccept)) -and ($acctAccept -ne $localAccept)) {
+                Write-Warning ('Chrome DualLayerUserPrefStore mismatch in ' + $dir.Name + ': account_values.intl.accept_languages="' + $acctAccept + '" overrides local "' + $localAccept + '". Fix inside chrome://settings/languages while Chrome is open (do NOT hand-edit Secure Preferences).')
+                $warned = $true
+            }
+        } catch { $parseFailed++ }
+    }
+    if (-not $warned -and $parseFailed -eq 0) { Write-Output 'Chrome account_values.intl scan: OK (no cloud language override detected).' }
+    elseif ($parseFailed -gt 0) { Write-Warning ('Chrome account_values.intl scan: ' + $parseFailed + ' profile(s) could not be parsed cleanly.') }
+}
+
 Test-ClaudeEnvTraps
 Test-ClaudeTimeMcp
+Test-ChromeAccountValuesLang
 
 if ($All) {
     $DisableIPv6 = $true
@@ -433,6 +470,49 @@ if ($ConfigureChromePolicies) {
     $cp = 'HKLM:\SOFTWARE\Policies\Google\Chrome'
     Set-RegStringSafe -Path $cp -Name 'DnsOverHttpsMode' -Value 'off'
     Set-RegStringSafe -Path $cp -Name 'WebRtcIPHandling' -Value 'disable_non_proxied_udp'
+    if (-not [string]::IsNullOrWhiteSpace($ChromeAppLocale)) {
+        Set-RegStringSafe -Path $cp -Name 'ApplicationLocaleValue' -Value $ChromeAppLocale.Trim()
+    }
+} elseif (-not [string]::IsNullOrWhiteSpace($ChromeAppLocale)) {
+    Set-RegStringSafe -Path 'HKLM:\SOFTWARE\Policies\Google\Chrome' -Name 'ApplicationLocaleValue' -Value $ChromeAppLocale.Trim()
+}
+
+if ($CleanWinInetProxyOverride) {
+    $inetKey = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Internet Settings'
+    try {
+        $props = Get-ItemProperty -Path $inetKey -ErrorAction Stop
+        $pe = if ($null -ne $props.ProxyEnable) { [int]$props.ProxyEnable } else { 0 }
+        $po = if ($null -ne $props.ProxyOverride) { [string]$props.ProxyOverride } else { '' }
+        if ($pe -eq 0 -and (-not [string]::IsNullOrWhiteSpace($po)) -and ($po -ne 'localhost;127.*;*.local;<local>')) {
+            Step-Log 'WININET' ('Clean stale ProxyOverride (ProxyEnable=0) -> "localhost;127.*;*.local;<local>"')
+            if (-not $DryRun) {
+                $backupRoot = Join-Path $GuardDir 'backups'
+                if (-not (Test-Path -LiteralPath $backupRoot)) { New-Item -ItemType Directory -Path $backupRoot -Force | Out-Null }
+                $bakPath = Join-Path $backupRoot ('pre-wininet-override-' + (Get-Date -Format 'yyyyMMdd-HHmmss') + '.txt')
+                [System.IO.File]::WriteAllText($bakPath, $po, (New-Object System.Text.UTF8Encoding $false))
+                New-ItemProperty -Path $inetKey -Name 'ProxyOverride' -Value 'localhost;127.*;*.local;<local>' -PropertyType String -Force | Out-Null
+            }
+        } else {
+            Step-Log 'WININET' ('ProxyOverride unchanged (ProxyEnable=' + $pe + ')')
+        }
+    } catch {
+        Write-Warning ('WININET ProxyOverride check failed: ' + $_.Exception.Message)
+    }
+    $removedAnyEmpty = $false
+    foreach ($emptyVar in @('HTTP_PROXY', 'HTTPS_PROXY', 'NO_PROXY')) {
+        try {
+            $regEnv = [Microsoft.Win32.Registry]::CurrentUser.OpenSubKey('Environment', (-not $DryRun))
+            if ($null -ne $regEnv) {
+                $v = $regEnv.GetValue($emptyVar, $null)
+                if (($null -ne $v) -and ([string]::IsNullOrWhiteSpace([string]$v))) {
+                    Step-Log 'ENV' ('Remove empty User env var ' + $emptyVar + ' (prevents library empty-proxy footgun)')
+                    if (-not $DryRun) { $regEnv.DeleteValue($emptyVar, $false); $removedAnyEmpty = $true }
+                }
+                $regEnv.Close()
+            }
+        } catch { }
+    }
+    if ($removedAnyEmpty) { Send-EnvironmentChangeBroadcast }
 }
 
 if ($ConfigureEdgePolicies) {

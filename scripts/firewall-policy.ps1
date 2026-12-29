@@ -462,7 +462,9 @@ switch ($Action) {
             exit 2
         }
         $mode = Get-AddressMode
-        Write-Output (Invoke-ApplyAiBlock -AllowIp $allow -Mode $mode)
+        $aiRes = Invoke-ApplyAiBlock -AllowIp $allow -Mode $mode
+        try { $cidrRes = Invoke-ApplyAnthropicCidrBlock -AllowIp $allow } catch { $cidrRes = 'ANTHROPIC_CIDR_FAIL ' + $_.Exception.Message }
+        Write-Output ($aiRes + ' ' + $cidrRes)
     }
     'Status' { Invoke-Status }
     'Remove' {

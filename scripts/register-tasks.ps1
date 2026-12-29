@@ -34,7 +34,7 @@ $ps = 'C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe'
 $enabledXml = if ($Enable) { 'true' } else { 'false' }
 
 function New-GuardTaskXml {
-    param([string]$Arguments, [string]$Triggers, [string]$Limit)
+    param([string]$Arguments, [string]$Triggers, [string]$Limit, [string]$Instances = 'IgnoreNew')
     $xml = @"
 <?xml version="1.0" encoding="UTF-16"?>
 <Task version="1.2" xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">
@@ -51,7 +51,7 @@ $Triggers
     </Principal>
   </Principals>
   <Settings>
-    <MultipleInstancesPolicy>IgnoreNew</MultipleInstancesPolicy>
+    <MultipleInstancesPolicy>$Instances</MultipleInstancesPolicy>
     <DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries>
     <StopIfGoingOnBatteries>false</StopIfGoingOnBatteries>
     <AllowHardTerminate>true</AllowHardTerminate>
@@ -166,10 +166,12 @@ $sleepTriggers = @'
 # IgnoreNew already suppresses overlapping rebuilds when e.g. winget installs several
 # packages in a row. Non-AI packages still fire the trigger, but LockTunnel's rebuild is
 # filtered by Get-AiExeTargets, so the extra runs are no-ops for other software.
+# v2.5.0: PT0S delay eliminates the 8s auto-update race window for full-trust medium-IL MSIX apps
+# (like Claude Desktop 20.x), where New-NetFirewallRule -Package (AppContainer SID) does not match.
 $msixTriggers = @'
     <EventTrigger>
       <Enabled>true</Enabled>
-      <Delay>PT8S</Delay>
+      <Delay>PT0S</Delay>
       <Subscription>&lt;QueryList&gt;&lt;Query Id="0" Path="Microsoft-Windows-AppXDeploymentServer/Operational"&gt;&lt;Select Path="Microsoft-Windows-AppXDeploymentServer/Operational"&gt;*[System[(EventID=400 or EventID=603 or EventID=854 or EventID=855 or EventID=9644)]]&lt;/Select&gt;&lt;/Query&gt;&lt;/QueryList&gt;</Subscription>
     </EventTrigger>
 '@
@@ -200,7 +202,7 @@ $preGuardArgs = '-NoProfile -ExecutionPolicy Bypass -File "' + (Join-Path $root 
 Register-GuardTaskSafe -Name 'VPN-Guard-Watchdog-Boot' -Xml (New-GuardTaskXml -Arguments $bootArgs -Triggers $bootTriggers -Limit 'PT10M')
 Register-GuardTaskSafe -Name 'VPN-Guard-Watchdog' -Xml (New-GuardTaskXml -Arguments $watchArgs -Triggers $watchTriggers -Limit 'PT10M')
 Register-GuardTaskSafe -Name 'VPN-Guard-SleepKill' -Xml (New-GuardTaskXml -Arguments $sleepArgs -Triggers $sleepTriggers -Limit 'PT2M')
-Register-GuardTaskSafe -Name 'VPN-Guard-MSIX-Rebuild' -Xml (New-GuardTaskXml -Arguments $msixArgs -Triggers $msixTriggers -Limit 'PT5M')
+Register-GuardTaskSafe -Name 'VPN-Guard-MSIX-Rebuild' -Xml (New-GuardTaskXml -Arguments $msixArgs -Triggers $msixTriggers -Limit 'PT5M' -Instances 'Queue')
 Register-GuardTaskSafe -Name 'VPN-Guard-PreLaunchIpGuard' -Xml (New-GuardTaskXml -Arguments $preGuardArgs -Triggers $preGuardTriggers -Limit 'PT2M')
 
 if ($Enable) {

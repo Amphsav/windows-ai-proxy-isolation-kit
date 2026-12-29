@@ -109,6 +109,59 @@ function Invoke-WatchdogBody {
                 $path = Join-Path $script:GuardDir $name
                 if (Test-Path -LiteralPath $path) { Remove-Item -LiteralPath $path -Force -ErrorAction SilentlyContinue }
             }
+            # v2.5.0: auto-cover newly downloaded Claude MSIX / Claude-Data bundled claude-code binaries
+            # (Claude-Data downloads do not emit AppXDeploymentServer events).
+            try {
+                $claudeExes = New-Object System.Collections.Generic.List[string]
+                $winApps = Join-Path $env:ProgramFiles 'WindowsApps'
+                if (Test-Path -LiteralPath $winApps) {
+                    foreach ($dir in @(Get-ChildItem -LiteralPath $winApps -Directory -Filter 'Claude_*' -ErrorAction SilentlyContinue)) {
+                        foreach ($hit in @(Invoke-DirCapture -Root $dir.FullName -Leaf '*.exe')) {
+                            $leaf = [System.IO.Path]::GetFileName($hit).ToLowerInvariant()
+                            if ($leaf -in @('claude.exe', 'claude-code.exe', 'cowork-svc.exe', 'chrome-native-host.exe')) { $claudeExes.Add($hit) | Out-Null }
+                        }
+                    }
+                }
+                foreach ($profPath in @(Get-WindowsUserProfilePaths)) {
+                    foreach ($cdRoot in @(
+                        (Join-Path $profPath 'AppData\Local\Claude-Data'),
+                        (Join-Path $profPath 'AppData\Roaming\Claude'),
+                        (Join-Path $profPath '.local\share\claude')
+                    )) {
+                        if (Test-Path -LiteralPath $cdRoot) {
+                            foreach ($hit in @(Invoke-DirCapture -Root $cdRoot -Leaf 'claude*.exe')) { $claudeExes.Add($hit) | Out-Null }
+                        }
+                    }
+                }
+                if ($claudeExes.Count -gt 0) {
+                    $fwCheck = New-Object -ComObject HNetCfg.FwPolicy2
+                    $covMap = @{}
+                    foreach ($fr in $fwCheck.Rules) {
+                        if ($fr.Enabled -and ($fr.Action -eq 0) -and ($fr.Direction -eq 2) -and ($fr.Name -like 'VPN-Guard-AIBlock-*')) {
+                            $appKey = ([string]$fr.ApplicationName).Trim().ToLowerInvariant()
+                            if ($appKey.Length -gt 0) {
+                                if (-not $covMap.ContainsKey($appKey)) { $covMap[$appKey] = 0 }
+                                if ($fr.Name -like 'VPN-Guard-AIBlock-v4-*') { $covMap[$appKey] = ($covMap[$appKey] -bor 1) }
+                                elseif ($fr.Name -like 'VPN-Guard-AIBlock-v6-*') { $covMap[$appKey] = ($covMap[$appKey] -bor 2) }
+                            }
+                        }
+                    }
+                    $needRelock = $false
+                    foreach ($cx in $claudeExes) {
+                        $k = $cx.Trim().ToLowerInvariant()
+                        if ((-not $covMap.ContainsKey($k)) -or ($covMap[$k] -ne 3)) {
+                            $needRelock = $true
+                            break
+                        }
+                    }
+                    if ($needRelock) {
+                        $appliedNew = Invoke-LockAwgRules
+                        Write-GuardLog 'vpn-watchdog.log' ('watchdog-new-claude-binary-locked ' + $appliedNew)
+                    }
+                }
+            } catch {
+                Write-GuardLog 'vpn-watchdog.log' ('warn claude-binary-check ' + $_.Exception.Message)
+            }
             # T-12-II: refresh pre-launch IP guard baseline (JSON+log) in Report mode
             # (always exit 0, never blocks). Fire-and-forget: errors are swallowed so a
             # one-off Cloudflare hiccup cannot break the watchdog cycle. The two Claude

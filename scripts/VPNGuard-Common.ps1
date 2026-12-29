@@ -7,7 +7,7 @@
 #   - NEVER import a whole firewall policy (.wfw).
 #   - NEVER pin a dynamic VPN endpoint FQDN in hosts.
 
-$script:GuardVersion = 'v2.4.3-zero-brick'
+$script:GuardVersion = 'v2.5.0-2026-12-28-safe'
 $script:GuardDir = 'C:\ProgramData\VPN-Guard'
 $script:TunnelClient = 'Auto'
 $script:TunnelAdapter = 'wg-ai'
@@ -37,13 +37,13 @@ $script:AdditionalUserProfiles = @()
 $script:Piactl = 'C:\Program Files\Private Internet Access\piactl.exe'
 $script:V6BlockPrefixes = @('2000::/3', 'fc00::/7', 'fe80::/10', '::ffff:0:0/96', '64:ff9b::/96', '64:ff9b:1::/48', '100::/64')
 
-# T-38: Anthropic destination prefixes for the second-layer defense (R019).
+# T-38 / v2.5.0: Anthropic destination prefixes for the second-layer defense (R019).
 # Primary program-scoped rules (VPN-Guard-AIBlock-*) only cover the whitelist in
 # Get-AiExeTargets. A renamed/portable/unknown AI exe not in that whitelist can still
-# reach Anthropic directly. These CIDRs block ANY process (no -Program filter) from
-# reaching Anthropic's fixed ranges through physical NICs; the tunnel adapter is excluded
-# by the -Physical filter in Get-PhysicalNicNames, so legit traffic through the VPN
-# still flows. Source: https://platform.claude.com/docs/en/api/ip-addresses - "Inbound IP
+# reach Anthropic directly. These CIDRs block ANY process (no -Program filter) across
+# all current and future NICs (InterfaceAlias=Any) from reaching Anthropic's fixed ranges
+# via any local IPv4 other than the active tunnel IP (plus loopback) or via any IPv6.
+# Source: https://platform.claude.com/docs/en/api/ip-addresses - "Inbound IP
 # addresses" section; the page explicitly states "The inbound range 160.79.104.0/23 is
 # part of the outbound range 160.79.104.0/21. That's intended, and a firewall rule for
 # one direction doesn't cover the other." 153.61.224.0/22 and 2607:6bc0::/48 are cited
@@ -717,6 +717,76 @@ function Get-WindowsUserProfilePaths {
     return @($profiles)
 }
 
+function Resolve-CanonicalFilePath {
+    param([string]$Path)
+    if ([string]::IsNullOrWhiteSpace($Path)) { return $null }
+    if (-not ('VpnGuard.PathHelper' -as [type])) {
+        $cs = @'
+using System;
+using System.Runtime.InteropServices;
+using System.Text;
+using Microsoft.Win32.SafeHandles;
+
+namespace VpnGuard {
+    public static class PathHelper {
+        private const uint FILE_SHARE_READ = 1;
+        private const uint FILE_SHARE_WRITE = 2;
+        private const uint FILE_SHARE_DELETE = 4;
+        private const uint OPEN_EXISTING = 3;
+        private const uint FILE_ATTRIBUTE_NORMAL = 0x80;
+        private const uint FILE_NAME_NORMALIZED = 0x0;
+
+        [DllImport("kernel32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
+        private static extern SafeFileHandle CreateFileW(
+            string lpFileName,
+            uint dwDesiredAccess,
+            uint dwShareMode,
+            IntPtr lpSecurityAttributes,
+            uint dwCreationDisposition,
+            uint dwFlagsAndAttributes,
+            IntPtr hTemplateFile);
+
+        [DllImport("kernel32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
+        private static extern uint GetFinalPathNameByHandleW(
+            SafeFileHandle hFile,
+            StringBuilder lpszFilePath,
+            uint cchFilePath,
+            uint dwFlags);
+
+        public static string GetCanonicalPath(string path) {
+            using (var h = CreateFileW(path, 0, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, IntPtr.Zero, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, IntPtr.Zero)) {
+                if (h == null || h.IsInvalid) return null;
+                var sb = new StringBuilder(1024);
+                uint len = GetFinalPathNameByHandleW(h, sb, (uint)sb.Capacity, FILE_NAME_NORMALIZED);
+                if (len == 0) return null;
+                if (len >= sb.Capacity) {
+                    sb = new StringBuilder((int)len + 4);
+                    len = GetFinalPathNameByHandleW(h, sb, (uint)sb.Capacity, FILE_NAME_NORMALIZED);
+                    if (len == 0) return null;
+                }
+                string res = sb.ToString();
+                if (res.StartsWith(@"\\?\UNC\", StringComparison.OrdinalIgnoreCase)) {
+                    res = @"\\" + res.Substring(8);
+                } else if (res.StartsWith(@"\\?\", StringComparison.Ordinal)) {
+                    res = res.Substring(4);
+                }
+                return res;
+            }
+        }
+    }
+}
+'@
+        try { Add-Type -TypeDefinition $cs -Language CSharp -ErrorAction Stop } catch { }
+    }
+    try {
+        if ('VpnGuard.PathHelper' -as [type]) {
+            $canon = [VpnGuard.PathHelper]::GetCanonicalPath($Path)
+            if (-not [string]::IsNullOrWhiteSpace($canon)) { return $canon }
+        }
+    } catch { }
+    return $null
+}
+
 function Get-AiExeTargets {
     $found = New-Object System.Collections.Generic.List[string]
     $seen = @{}
@@ -869,6 +939,20 @@ function Get-AiExeTargets {
             }
         }
 
+        # v2.5.0: Claude Desktop 20.x bundled claude-code binaries inside Claude-Data / Roaming / .local\share\claude
+        foreach ($claudeDataRoot in @(
+            (Join-Path $userLocal 'Claude-Data'),
+            (Join-Path $userRoam 'Claude'),
+            (Join-Path $profilePath '.local\share\claude')
+        )) {
+            if (Test-Path -LiteralPath $claudeDataRoot) {
+                foreach ($hit in @(Invoke-DirCapture -Root $claudeDataRoot -Leaf 'claude*.exe')) {
+                    $lk = $hit.ToLowerInvariant()
+                    if (-not $seen.ContainsKey($lk)) { $seen[$lk] = $true; $found.Add($hit) | Out-Null }
+                }
+            }
+        }
+
         # T-34: npm global .bin\ (user scope) for MCP CLI wrappers. The general enumeration
         # path skips \node_modules\ (too noisy; one npm tree can have 1000s of entries), but
         # .bin\ is where npm puts actual executables after a global install.
@@ -949,6 +1033,23 @@ function Get-AiExeTargets {
             }
         }
     }
+    # v2.5.0: resolve NTFS junctions/symlinks to canonical paths so WFP ALE_APP_ID
+    # matches the real image path the OS kernel sees when launching via a junction.
+    $canonicalExtras = New-Object System.Collections.Generic.List[string]
+    foreach ($p in @($found)) {
+        $canon = Resolve-CanonicalFilePath $p
+        if (-not [string]::IsNullOrWhiteSpace($canon)) {
+            $clow = $canon.ToLowerInvariant()
+            if (-not $seen.ContainsKey($clow)) {
+                $cleaf = [System.IO.Path]::GetFileName($canon).ToLowerInvariant()
+                if (($deny -notcontains $cleaf) -and ($clow -notmatch '\\windows\\system32\\|\\windows\\syswow64\\|\\windows\\winsxs\\|\\private internet access\\|\\amneziawg\\|\\wireguard\\')) {
+                    $seen[$clow] = $true
+                    $canonicalExtras.Add($canon) | Out-Null
+                }
+            }
+        }
+    }
+    foreach ($cx in $canonicalExtras) { $found.Add($cx) | Out-Null }
     return @($found)
 }
 
@@ -1130,6 +1231,28 @@ function Invoke-ApplyAiBlock {
             $ruleName = [string]$rule.Name
             if (($ruleName.Length -gt 0) -and (-not $byName.ContainsKey($ruleName))) { $byName[$ruleName] = $rule }
         }
+        # v2.5.0: COM HNetCfg.FwPolicy2 fast-path for in-place LocalAddresses updates (2-4s vs 60-90s CIM).
+        # Skip COM fast-path for any duplicate rule name so CIM recreates it cleanly.
+        $comByName = @{}
+        $comDupes = @{}
+        $useComFast = ($Mode -eq 'ranges')
+        if ($useComFast) {
+            try {
+                $fwCom = New-Object -ComObject HNetCfg.FwPolicy2
+                foreach ($cr in $fwCom.Rules) {
+                    $cn = [string]$cr.Name
+                    if ($cn -like 'VPN-Guard-AIBlock-*') {
+                        if ($comByName.ContainsKey($cn)) {
+                            $comDupes[$cn] = $true
+                        } else {
+                            $comByName[$cn] = $cr
+                        }
+                    }
+                }
+            } catch {
+                $useComFast = $false
+            }
+        }
         foreach ($want in $desired) {
             try {
                 $rName = [string]$want.Name
@@ -1159,9 +1282,27 @@ function Invoke-ApplyAiBlock {
                 if (($null -ne $existing) -and $programMatch -and $enabledOk -and $actionOk -and $dirOk -and $addrOk) {
                     $skipped++
                 } elseif (($null -ne $existing) -and $programMatch -and $actionOk -and $dirOk -and ($null -ne $addrObj)) {
-                    Set-NetFirewallAddressFilter -CimSession $cim -InputObject $addrObj -LocalAddress $wantAddrs -ErrorAction Stop
-                    if (-not $enabledOk) {
-                        Enable-NetFirewallRule -CimSession $cim -Name $rName -ErrorAction Stop
+                    $comUpdated = $false
+                    if ($useComFast -and ($rName -like 'VPN-Guard-AIBlock-v4-*') -and $comByName.ContainsKey($rName) -and (-not $comDupes.ContainsKey($rName))) {
+                        $wantComStr = ($wantAddrs -join ',')
+                        if (-not [string]::IsNullOrWhiteSpace($wantComStr)) {
+                            try {
+                                $comRule = $comByName[$rName]
+                                $comRule.LocalAddresses = $wantComStr
+                                if (-not $comRule.Enabled) { $comRule.Enabled = $true }
+                                if ((Normalize-AddressList @([string]$comRule.LocalAddresses)) -eq $wantNorm) {
+                                    $comUpdated = $true
+                                }
+                            } catch {
+                                $comUpdated = $false
+                            }
+                        }
+                    }
+                    if (-not $comUpdated) {
+                        Set-NetFirewallAddressFilter -CimSession $cim -InputObject $addrObj -LocalAddress $wantAddrs -ErrorAction Stop
+                        if (-not $enabledOk) {
+                            Enable-NetFirewallRule -CimSession $cim -Name $rName -ErrorAction Stop
+                        }
                     }
                     $updated++
                 } else {
@@ -1232,58 +1373,62 @@ function Get-PhysicalNicNames {
     return $names.ToArray()
 }
 
-# T-38: Create or refresh the Anthropic destination-CIDR Block rules on physical NICs.
+# T-38 / v2.5.0: Create or refresh the Anthropic destination-CIDR Block rules across all NICs.
 # Second defense layer: NO -Program filter, so ANY process (renamed/portable/unknown AI
-# exe, WSL forwarding, extension native host) reaching Anthropic's fixed ranges through
-# a physical NIC is blocked. The tunnel adapter is excluded by Get-NetAdapter -Physical,
-# so traffic through the VPN still flows. Group VPN-Guard-Anthropic-CIDR makes
-# Invoke-RemoveGuardRules clean it up automatically (VPN-Guard-* wildcard in
-# Get-GuardRuleNames). Idempotent: existing rules are removed and recreated so that a
-# NIC-set change (unplug/plug ethernet, switch Wi-Fi) refreshes the InterfaceAlias
-# binding. Returns a sentinel instead of throwing on no-physical-NIC-up (test VM,
-# airplane mode) so Invoke-LockAwgRules stays non-fatal.
+# exe, WSL forwarding, extension native host) reaching Anthropic's fixed ranges from any
+# local IPv4 other than $AllowIp (plus loopback) or over IPv6 is blocked on all current
+# and future adapters (InterfaceAlias=Any). Updates address filters BEFORE widening
+# InterfaceAlias so a mid-update failure can never blackhole the active tunnel.
 function Invoke-ApplyAnthropicCidrBlock {
-    $nicNames = @(Get-PhysicalNicNames)
-    if ($nicNames.Count -eq 0) {
-        return 'ANTHROPIC_CIDR_SKIPPED reason=no-physical-nic-up'
+    param([string]$AllowIp = $script:TunnelIp)
+    if ([string]::IsNullOrWhiteSpace($AllowIp) -or ($AllowIp -notmatch '^\d{1,3}(\.\d{1,3}){3}$')) {
+        throw ('ANTHROPIC_CIDR_INVALID_ALLOW_IP value=' + [string]$AllowIp)
+    }
+    $mode = Get-AddressMode
+    if ($mode -eq 'ranges') {
+        $v4Local = @(Get-V4BlockRanges -AllowIp $AllowIp)
+    } else {
+        $v4Local = @(Get-V4BlockCidrs -AllowIp $AllowIp)
     }
     $plan = @(
-        @{ Name = 'VPN-Guard-Anthropic-CIDR-v4'; Addrs = @($script:AnthropicCidrsV4) }
-        @{ Name = 'VPN-Guard-Anthropic-CIDR-v6'; Addrs = @($script:AnthropicCidrsV6) }
+        @{ Name = 'VPN-Guard-Anthropic-CIDR-v4'; LocalAddrs = $v4Local; RemoteAddrs = @($script:AnthropicCidrsV4) }
+        @{ Name = 'VPN-Guard-Anthropic-CIDR-v6'; LocalAddrs = @('Any'); RemoteAddrs = @($script:AnthropicCidrsV6) }
     )
     $created = 0
     $updated = 0
     foreach ($item in $plan) {
         $rName = [string]$item.Name
-        $addrs = @($item.Addrs)
-        if ($addrs.Count -eq 0) { continue }
+        $remoteAddrs = @($item.RemoteAddrs)
+        $localAddrs = @($item.LocalAddrs)
+        if ($remoteAddrs.Count -eq 0) { continue }
         $existing = Get-NetFirewallRule -Name $rName -ErrorAction SilentlyContinue
         if ($null -ne $existing) {
-            Remove-NetFirewallRule -Name $rName -ErrorAction SilentlyContinue
+            # Safe upgrade order: narrow LocalAddress/RemoteAddress FIRST, then widen InterfaceAlias to Any.
+            $af = Get-NetFirewallAddressFilter -AssociatedNetFirewallRule $existing -ErrorAction Stop
+            Set-NetFirewallAddressFilter -InputObject $af -LocalAddress $localAddrs -RemoteAddress $remoteAddrs -ErrorAction Stop | Out-Null
+            Set-NetFirewallRule -Name $rName -Enabled True -Action Block -Direction Outbound -Profile Any -InterfaceAlias Any -Description ('T-38 anthropic-cidr-fallback all-nics allow=' + $AllowIp) -ErrorAction Stop | Out-Null
             $updated++
         } else {
+            New-NetFirewallRule -Name $rName -DisplayName $rName `
+                -Group 'VPN-Guard-Anthropic-CIDR' `
+                -Direction Outbound -Action Block `
+                -Profile Any `
+                -LocalAddress $localAddrs `
+                -RemoteAddress $remoteAddrs `
+                -Description ('T-38 anthropic-cidr-fallback all-nics allow=' + $AllowIp) `
+                -Enabled True -ErrorAction Stop | Out-Null
             $created++
         }
-        $desc = 'T-38 anthropic-cidr-fallback (destination-scope, all programs)'
-        New-NetFirewallRule -Name $rName -DisplayName $rName `
-            -Group 'VPN-Guard-Anthropic-CIDR' `
-            -Direction Outbound -Action Block `
-            -Profile Any `
-            -InterfaceAlias $nicNames `
-            -RemoteAddress $addrs `
-            -Description $desc -Enabled True -ErrorAction Stop | Out-Null
     }
-    return ('ANTHROPIC_CIDR_APPLIED nics=' + $nicNames.Count + ' created=' + $created + ' updated=' + $updated)
+    return ('ANTHROPIC_CIDR_APPLIED scope=all-nics allow=' + $AllowIp + ' mode=' + $mode + ' created=' + $created + ' updated=' + $updated)
 }
 
 function Invoke-LockAwgRules {
     $mode = Get-AddressMode
     $primary = Invoke-ApplyAiBlock -AllowIp $script:TunnelIp -Mode $mode
-    # T-38: second-layer destination-CIDR block on physical NICs for ALL programs.
-    # Non-fatal: a failure here still keeps the primary per-exe block in place, so the
-    # behavior degrades to pre-R019 (program-scoped only), not to "no protection".
+    # T-38: second-layer destination-CIDR block across all NICs for ALL programs.
     try {
-        $cidr = Invoke-ApplyAnthropicCidrBlock
+        $cidr = Invoke-ApplyAnthropicCidrBlock -AllowIp $script:TunnelIp
     } catch {
         $cidr = 'ANTHROPIC_CIDR_FAIL error=' + ([string]$_.Exception.Message)
     }

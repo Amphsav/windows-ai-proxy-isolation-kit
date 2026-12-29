@@ -1,4 +1,4 @@
-# Windows AI Proxy & VPN Egress Isolation Kit (`Variant B` · v2.4.3)
+# Windows AI Proxy & VPN Egress Isolation Kit (`Variant B` · v2.5.0)
 
 <p align="center">
   <strong>🇺🇸 English</strong> &nbsp;|&nbsp;
@@ -10,13 +10,19 @@
   <img src="https://img.shields.io/badge/Platform-Windows%2010%20%2F%2011-0078D6?style=flat-square&logo=windows" alt="Windows 10/11" />
   <img src="https://img.shields.io/badge/PowerShell-5.1%2B-5391FE?style=flat-square&logo=powershell" alt="PowerShell 5.1+" />
   <img src="https://img.shields.io/badge/Tunnel-AmneziaWG%20%7C%20WireGuard-88171A?style=flat-square" alt="AmneziaWG and WireGuard" />
-  <img src="https://img.shields.io/badge/Release-v2.4.3-2EA043?style=flat-square" alt="Release v2.4.3" />
+  <img src="https://img.shields.io/badge/Release-v2.5.0-2EA043?style=flat-square" alt="Release v2.5.0" />
   <img src="https://img.shields.io/badge/License-MIT-blue?style=flat-square" alt="MIT License" />
 </p>
 
 > **A turnkey, non-bricking App-Scoped Kill Switch for Windows 10/11 workstations running WireGuard or AmneziaWG.** Pins AI desktop apps, CLIs, MCP runtimes, and your chosen AI browser strictly to the VPN tunnel (`0` leaked packets proven via `pktmon`), prevents accidental launches of local-only browsers while VPN is ON via Windows IFEO (`FilterFullPath`), fixes IPv6 / WebRTC / DNS / Modern Standby S0 leaks, and **never breaks Windows DNS, NLA, or Wi-Fi** when the tunnel drops.
 
 ---
+
+## What's New in v2.5.0 (NTFS Junction & Claude-Data WFP, PT0S Auto-Update Guard, Chrome DualLayer & WinINET Hygiene)
+
+- **NTFS Junction WFP bypass closed (`Resolve-CanonicalFilePath`):** `VPNGuard-Common.ps1` now resolves every target binary through Win32 `GetFinalPathNameByHandleW` (`FILE_NAME_NORMALIZED`) so CLIs/tools installed via NTFS junctions or symlinks are locked by their kernel-canonical image path.
+- **Claude Desktop 20.x bundled `claude-code` & auto-update hardening:** scans `AppData\Local\Claude-Data\*\claude*.exe`, `AppData\Roaming\Claude\*\claude*.exe`, and `.local\share\claude\*\claude*.exe`; cuts `VPN-Guard-MSIX-Rebuild` delay from `PT8S` to **`PT0S`**; adds automatic new-binary detection in `vpn-watchdog.ps1` (`watchdog-new-claude-binary-locked`); switches `Anthropic-CIDR` to all-NICs (`InterfaceAlias=Any`) and adds COM `HNetCfg.FwPolicy2` fast-path for 2–4s WFP refreshes. *(Note: `New-NetFirewallRule -Package` only matches UWP AppContainer SIDs and does not cover full-trust `mediumIL` Win32 MSIX apps like `Claude.exe`; do not set `HKLM\SOFTWARE\Policies\Claude\disableAutoUpdates` alone as any value under that key forces Enterprise managed mode.)*
+- **Chrome `DualLayerUserPrefStore` (`account_values.intl`) & WinINET hygiene:** `apply-os-hygiene.ps1` now detects cloud-synced `account_values.intl` language overrides (which silently beat local `Preferences.intl.accept_languages`), adds `-ChromeAppLocale "en-US"` (`ApplicationLocaleValue` HKLM policy), and adds `-CleanWinInetProxyOverride` (clears stale domestic domains from `ProxyOverride` when `ProxyEnable=0` and unsets empty `HTTP_PROXY`/`HTTPS_PROXY`/`NO_PROXY` footguns). Tip: remove legacy proxy extensions cleanly via Chrome `ExtensionInstallBlocklist` policy rather than hand-editing `Secure Preferences` (which breaks Chrome's HMAC).
 
 ## What's New in v2.4.3 (MSIX Depth-6 WFP, PS 5.1 Snapshot & GuardDir Portability)
 

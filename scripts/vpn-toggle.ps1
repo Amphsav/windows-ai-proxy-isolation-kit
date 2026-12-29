@@ -177,6 +177,7 @@ function Invoke-ToggleBackup {
     }
     $mode = Get-AddressMode
     $applied = Invoke-ApplyAiBlock -AllowIp $allow -Mode $mode
+    try { Invoke-ApplyAnthropicCidrBlock -AllowIp $allow | Out-Null } catch { }
     Invoke-ApplyLocalOnlyBlock -TunnelIp $allow | Out-Null
     Enable-LocalBrowserLaunchBlock | Out-Null
     Set-LocalLaunchBlockFlag
