@@ -1,4 +1,4 @@
-# Windows AI Proxy & VPN Egress Isolation Kit (`Variant B` · v2.5.1)
+# Windows AI Proxy & VPN Egress Isolation Kit (`Variant B` · v2.5.2)
 
 <p align="center">
   <strong>🇺🇸 English</strong> &nbsp;|&nbsp;
@@ -10,7 +10,7 @@
   <img src="https://img.shields.io/badge/Platform-Windows%2010%20%2F%2011-0078D6?style=flat-square&logo=windows" alt="Windows 10/11" />
   <img src="https://img.shields.io/badge/PowerShell-5.1%2B-5391FE?style=flat-square&logo=powershell" alt="PowerShell 5.1+" />
   <img src="https://img.shields.io/badge/Tunnel-AmneziaWG%20%7C%20WireGuard-88171A?style=flat-square" alt="AmneziaWG and WireGuard" />
-  <img src="https://img.shields.io/badge/Release-v2.5.1-2EA043?style=flat-square" alt="Release v2.5.1" />
+  <img src="https://img.shields.io/badge/Release-v2.5.2-2EA043?style=flat-square" alt="Release v2.5.2" />
   <img src="https://img.shields.io/badge/License-MIT-blue?style=flat-square" alt="MIT License" />
 </p>
 
@@ -18,10 +18,10 @@
 
 ---
 
-## What's New in v2.5.1 (Mutex Race Fix, Fail-Loud CIDR Read-Back, Tunnel-Bound Hygiene Probe & Trilingual Docs Sync)
+## What's New in v2.5.1 / v2.5.2 (Mutex Race Fix, Fail-Loud CIDR Read-Back, Tunnel-Bound Hygiene Probe & Trilingual Docs Sync)
 
 - **Serialized `firewall-policy.ps1` mutations (`Global\VPNGuardLock`):** `LockTunnel`, `LockAWG`, `AllowBackupPIA`, and `Remove` now acquire `Enter-GuardMutex`, eliminating concurrent WFP rule clobber between `VPN-Guard-MSIX-Rebuild` (`PT0S` + `Queue`), `vpn-watchdog.ps1`, and `vpn-toggle.ps1`.
-- **Fail-loud `Anthropic-CIDR` with read-back verification:** `Invoke-ApplyAnthropicCidrBlock` passes explicit `-InterfaceAlias Any` on create, verifies read-back via `Test-AnthropicCidrLockedToIp`, and no longer lets `vpn-toggle.ps1` / `firewall-policy.ps1` report success if the Anthropic-CIDR layer fails.
+- **Fail-loud `Anthropic-CIDR` with Windows dotted-mask read-back (`v2.5.2`):** `Invoke-ApplyAnthropicCidrBlock` passes explicit `-InterfaceAlias Any` on create, verifies read-back via `Test-AnthropicCidrLockedToIp` (handling both `/prefix` and Windows Firewall's dotted-subnet-mask `Get-NetFirewallAddressFilter` format via `Convert-V4CidrToMaskForm`), and no longer lets `vpn-toggle.ps1` / `firewall-policy.ps1` report success if the Anthropic-CIDR layer fails.
 - **Hardened `apply-os-hygiene.ps1`:** includes `-CleanWinInetProxyOverride` under `-All` (keeping `-ChromeAppLocale` explicit opt-in), binds the post-IPv6-unbind Cloudflare connectivity probe strictly to the tunnel IPv4 (`--interface`) so physical Wi-Fi cannot mask a stalled tunnel, enumerates all interactive user profiles in `Test-ChromeAccountValuesLang` using `.NET JavaScriptSerializer` + balanced-brace fallback, and guards `PSNativeCommandUseErrorActionPreference` for PowerShell 7.
 - **`cowork-svc.exe` & canonical-path observability:** adds `cowork-svc.exe` to `$names` and `Claude-Data`/Roaming/share scans (both `VPNGuard-Common.ps1` and `vpn-watchdog.ps1`), and logs `Resolve-CanonicalFilePath` failures instead of swallowing them silently.
 

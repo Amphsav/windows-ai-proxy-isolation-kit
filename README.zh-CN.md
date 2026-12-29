@@ -1,6 +1,6 @@
-> **English Summary:** App-scoped WireGuard and AmneziaWG kill switch (`Variant B`, v2.5.1) for Windows 10/11. Pins AI apps, CLIs, MCP runtimes, and your chosen AI browser strictly to the VPN tunnel without setting a global outbound block, prevents accidental launches of local-only browsers via IFEO `FilterFullPath`, and verifies `0` leaked packets with `pktmon`.
+> **English Summary:** App-scoped WireGuard and AmneziaWG kill switch (`Variant B`, v2.5.2) for Windows 10/11. Pins AI apps, CLIs, MCP runtimes, and your chosen AI browser strictly to the VPN tunnel without setting a global outbound block, prevents accidental launches of local-only browsers via IFEO `FilterFullPath`, and verifies `0` leaked packets with `pktmon`.
 
-# Windows AI 代理与 VPN 出口隔离工具包 (`Variant B` · v2.5.1)
+# Windows AI 代理与 VPN 出口隔离工具包 (`Variant B` · v2.5.2)
 
 <p align="center">
   <a href="README.md">🇺🇸 English</a> &nbsp;|&nbsp;
@@ -12,7 +12,7 @@
   <img src="https://img.shields.io/badge/Platform-Windows%2010%20%2F%2011-0078D6?style=flat-square&logo=windows" alt="Windows 10/11" />
   <img src="https://img.shields.io/badge/PowerShell-5.1%2B-5391FE?style=flat-square&logo=powershell" alt="PowerShell 5.1+" />
   <img src="https://img.shields.io/badge/Tunnel-AmneziaWG%20%7C%20WireGuard-88171A?style=flat-square" alt="AmneziaWG and WireGuard" />
-  <img src="https://img.shields.io/badge/Release-v2.5.1-2EA043?style=flat-square" alt="Release v2.5.1" />
+  <img src="https://img.shields.io/badge/Release-v2.5.2-2EA043?style=flat-square" alt="Release v2.5.2" />
   <img src="https://img.shields.io/badge/License-MIT-blue?style=flat-square" alt="MIT License" />
 </p>
 
@@ -20,10 +20,10 @@
 
 ---
 
-## v2.5.1 新特性（互斥锁防并发覆盖、Anthropic-CIDR 强校验、绑定隧道连通性探测）
+## v2.5.1 / v2.5.2 新特性（互斥锁防并发覆盖、Anthropic-CIDR 掩码回读校验、绑定隧道连通性探测）
 
 - **修复 `firewall-policy.ps1` 并发互斥锁缺口：** `LockTunnel`、`LockAWG`、`AllowBackupPIA` 与 `Remove` 现均获取 `Global\VPNGuardLock`，防止 `VPN-Guard-MSIX-Rebuild`（`PT0S` + `Queue`）与 `vpn-watchdog.ps1`/`vpn-toggle.ps1` 并发覆写 WFP 规则。
-- **`Anthropic-CIDR` 显式回读校验与失败直报：** 创建时显式指定 `-InterfaceAlias Any`，写入后通过 `Test-AnthropicCidrLockedToIp` 校验，`vpn-toggle.ps1` 与 `firewall-policy.ps1` 不再静默吞掉 CIDR 失败。
+- **`Anthropic-CIDR` 显式回读校验与失败直报（`v2.5.2`）：** 创建时显式指定 `-InterfaceAlias Any`，写入后通过 `Test-AnthropicCidrLockedToIp` 校验（兼容 Windows 返回的 `IP/255.255.x.0` 掩码格式），`vpn-toggle.ps1` 与 `firewall-policy.ps1` 不再静默吞掉 CIDR 失败。
 - **强化 `apply-os-hygiene.ps1`：** `-CleanWinInetProxyOverride` 已纳入 `-All`（`-ChromeAppLocale` 保持显式 opt-in）；解绑 `ms_tcpip6` 后的连通性探测严格绑定隧道 IPv4（`--interface`），避免物理 Wi-Fi 掩盖卡死的隧道；`Test-ChromeAccountValuesLang` 枚举所有真实用户配置（兼容 `SYSTEM`）并使用 `.NET JavaScriptSerializer` + 括号平衡兜底。
 - **`cowork-svc.exe` 全路径覆盖与规范路径日志：** 将 `cowork-svc.exe` 加入 `$names` 及 `Claude-Data`/Roaming/share 扫描，并记录 `Resolve-CanonicalFilePath` 失败日志。
 

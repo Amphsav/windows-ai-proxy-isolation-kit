@@ -7,7 +7,7 @@
 #   - NEVER import a whole firewall policy (.wfw).
 #   - NEVER pin a dynamic VPN endpoint FQDN in hosts.
 
-$script:GuardVersion = 'v2.5.1-2026-12-29-safe'
+$script:GuardVersion = 'v2.5.2-2026-12-29-safe'
 $script:GuardDir = 'C:\ProgramData\VPN-Guard'
 $script:TunnelClient = 'Auto'
 $script:TunnelAdapter = 'wg-ai'
@@ -1387,27 +1387,54 @@ function Get-PhysicalNicNames {
     return $names.ToArray()
 }
 
-# T-38 / v2.5.1: Verify Anthropic destination-CIDR Block rules match expected allow IP and all-NIC scope.
+function Convert-V4CidrToMaskForm {
+    param([string[]]$Cidrs)
+    $out = New-Object System.Collections.Generic.List[string]
+    foreach ($c in @($Cidrs)) {
+        if ([string]::IsNullOrWhiteSpace($c)) { continue }
+        $s = $c.Trim()
+        if ($s -match '^(\d{1,3}(?:\.\d{1,3}){3})/(\d{1,2})$') {
+            $ipPart = $Matches[1]
+            $bits = [int]$Matches[2]
+            $maskU32 = if ($bits -le 0) { [uint32]0 } elseif ($bits -ge 32) { [uint32]4294967295 } else { [uint32]([uint64]4294967296 - [uint64][math]::Pow(2, (32 - $bits))) }
+            $out.Add($ipPart + '/' + (Convert-U32ToIp $maskU32)) | Out-Null
+        } else {
+            $out.Add($s) | Out-Null
+        }
+    }
+    return $out.ToArray()
+}
+
+# T-38 / v2.5.2: Verify Anthropic destination-CIDR Block rules match expected allow IP and all-NIC scope.
+# Accepts both /prefix and dotted-subnet-mask representations returned by Get-NetFirewallAddressFilter on Windows.
 function Test-AnthropicCidrLockedToIp {
     param([string]$ExpectedIp = $script:TunnelIp)
     if ([string]::IsNullOrWhiteSpace($ExpectedIp) -or ($ExpectedIp -notmatch '^\d{1,3}(\.\d{1,3}){3}$')) {
         return $false
     }
     $mode = Get-AddressMode
-    $wantV4Local = if ($mode -eq 'ranges') { Normalize-AddressList @(Get-V4BlockRanges -AllowIp $ExpectedIp) } else { Normalize-AddressList @(Get-V4BlockCidrs -AllowIp $ExpectedIp) }
+    $v4LocalRaw = if ($mode -eq 'ranges') { @(Get-V4BlockRanges -AllowIp $ExpectedIp) } else { @(Get-V4BlockCidrs -AllowIp $ExpectedIp) }
+    $wantV4LocalPrefix = Normalize-AddressList $v4LocalRaw
+    $wantV4LocalMask = Normalize-AddressList @(Convert-V4CidrToMaskForm $v4LocalRaw)
+    $wantRemoteV4Prefix = Normalize-AddressList @($script:AnthropicCidrsV4)
+    $wantRemoteV4Mask = Normalize-AddressList @(Convert-V4CidrToMaskForm @($script:AnthropicCidrsV4))
+    $wantRemoteV6 = Normalize-AddressList @($script:AnthropicCidrsV6)
+    $wantAny = Normalize-AddressList @('Any')
     $checks = @(
-        @{ Name = 'VPN-Guard-Anthropic-CIDR-v4'; LocalNorm = $wantV4Local; RemoteNorm = (Normalize-AddressList @($script:AnthropicCidrsV4)) }
-        @{ Name = 'VPN-Guard-Anthropic-CIDR-v6'; LocalNorm = (Normalize-AddressList @('Any')); RemoteNorm = (Normalize-AddressList @($script:AnthropicCidrsV6)) }
+        @{ Name = 'VPN-Guard-Anthropic-CIDR-v4'; LocalAllowed = @($wantV4LocalPrefix, $wantV4LocalMask); RemoteAllowed = @($wantRemoteV4Prefix, $wantRemoteV4Mask); HasRemote = (-not [string]::IsNullOrWhiteSpace($wantRemoteV4Prefix)) }
+        @{ Name = 'VPN-Guard-Anthropic-CIDR-v6'; LocalAllowed = @($wantAny); RemoteAllowed = @($wantRemoteV6); HasRemote = (-not [string]::IsNullOrWhiteSpace($wantRemoteV6)) }
     )
     try {
         foreach ($c in $checks) {
-            if ([string]::IsNullOrWhiteSpace($c.RemoteNorm)) { continue }
+            if (-not $c.HasRemote) { continue }
             $r = Get-NetFirewallRule -Name $c.Name -ErrorAction SilentlyContinue
             if ($null -eq $r) { return $false }
             if (([string]$r.Enabled -ne 'True') -or ([string]$r.Action -ne 'Block') -or ([string]$r.Direction -ne 'Outbound')) { return $false }
             $af = Get-NetFirewallAddressFilter -AssociatedNetFirewallRule $r -ErrorAction Stop
-            if ((Normalize-AddressList @($af.LocalAddress)) -ne $c.LocalNorm) { return $false }
-            if ((Normalize-AddressList @($af.RemoteAddress)) -ne $c.RemoteNorm) { return $false }
+            $liveLocal = Normalize-AddressList @($af.LocalAddress)
+            $liveRemote = Normalize-AddressList @($af.RemoteAddress)
+            if (-not ($c.LocalAllowed -contains $liveLocal)) { return $false }
+            if (-not ($c.RemoteAllowed -contains $liveRemote)) { return $false }
             $ifF = Get-NetFirewallInterfaceFilter -AssociatedNetFirewallRule $r -ErrorAction Stop
             $aliases = @($ifF.InterfaceAlias | Where-Object { -not [string]::IsNullOrWhiteSpace([string]$_) })
             if (($aliases.Count -gt 0) -and (-not ($aliases -contains 'Any'))) { return $false }
