@@ -7,7 +7,7 @@
 #   - NEVER import a whole firewall policy (.wfw).
 #   - NEVER pin a dynamic VPN endpoint FQDN in hosts.
 
-$script:GuardVersion = 'v2.5.2-2026-12-29-safe'
+$script:GuardVersion = 'v2.5.3-2026-12-29-safe'
 $script:GuardDir = 'C:\ProgramData\VPN-Guard'
 $script:TunnelClient = 'Auto'
 $script:TunnelAdapter = 'wg-ai'
@@ -1290,7 +1290,12 @@ function Invoke-ApplyAiBlock {
                     }
                     $addrObj = Get-GuardFilterFromMap $addrById $existing
                     if ($null -ne $addrObj) {
-                        $addrOk = (Normalize-AddressList @($addrObj.LocalAddress)) -eq $wantNorm
+                        $liveLocalNorm = Normalize-AddressList @($addrObj.LocalAddress)
+                        $addrOk = ($liveLocalNorm -eq $wantNorm)
+                        if ((-not $addrOk) -and ($kind -eq 'v4')) {
+                            $wantMaskNorm = Normalize-AddressList @(Convert-V4CidrToMaskForm $wantAddrs)
+                            $addrOk = ($liveLocalNorm -eq $wantMaskNorm)
+                        }
                     }
                 }
                 if (($null -ne $existing) -and $programMatch -and $enabledOk -and $actionOk -and $dirOk -and $addrOk) {
@@ -1437,7 +1442,7 @@ function Test-AnthropicCidrLockedToIp {
             if (-not ($c.RemoteAllowed -contains $liveRemote)) { return $false }
             $ifF = Get-NetFirewallInterfaceFilter -AssociatedNetFirewallRule $r -ErrorAction Stop
             $aliases = @($ifF.InterfaceAlias | Where-Object { -not [string]::IsNullOrWhiteSpace([string]$_) })
-            if (($aliases.Count -gt 0) -and (-not ($aliases -contains 'Any'))) { return $false }
+            if (($aliases.Count -eq 0) -or (-not ($aliases -contains 'Any'))) { return $false }
         }
         return $true
     } catch {
@@ -1953,6 +1958,7 @@ function Test-AiBlockLockedToIp {
         return $false
     }
     $wantV4Norm = Normalize-AddressList $v4addrs
+    $wantV4MaskNorm = Normalize-AddressList @(Convert-V4CidrToMaskForm $v4addrs)
     $wantV6Norm = Normalize-AddressList @($script:V6BlockPrefixes)
     $targets = @(Get-AiExeTargets)
     $plan = @(Get-HashedGuardNames -Targets $targets)
@@ -1995,9 +2001,12 @@ function Test-AiBlockLockedToIp {
             if (([string]$appObj.Program).ToLowerInvariant() -ne $wantProg.ToLowerInvariant()) { return $false }
             $addrObj = Get-GuardFilterFromMap $addrById $rule
             if ($null -eq $addrObj) { return $false }
-            $wantNorm = $wantV4Norm
-            if ([string]$expected[$name].Kind -eq 'v6') { $wantNorm = $wantV6Norm }
-            if ((Normalize-AddressList @($addrObj.LocalAddress)) -ne $wantNorm) { return $false }
+            $liveNorm = Normalize-AddressList @($addrObj.LocalAddress)
+            if ([string]$expected[$name].Kind -eq 'v6') {
+                if ($liveNorm -ne $wantV6Norm) { return $false }
+            } else {
+                if (($liveNorm -ne $wantV4Norm) -and ($liveNorm -ne $wantV4MaskNorm)) { return $false }
+            }
         }
         return $true
     } catch {

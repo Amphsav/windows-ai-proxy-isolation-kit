@@ -1,6 +1,6 @@
-> **English Summary:** App-scoped WireGuard and AmneziaWG kill switch (`Variant B`, v2.5.2) for Windows 10/11. Pins AI apps, CLIs, MCP runtimes, and your chosen AI browser strictly to the VPN tunnel without setting a global outbound block, prevents accidental launches of local-only browsers via IFEO `FilterFullPath`, and verifies `0` leaked packets with `pktmon`.
+> **English Summary:** App-scoped WireGuard and AmneziaWG kill switch (`Variant B`, v2.5.3) for Windows 10/11. Pins AI apps, CLIs, MCP runtimes, and your chosen AI browser strictly to the VPN tunnel without setting a global outbound block, prevents accidental launches of local-only browsers via IFEO `FilterFullPath`, and verifies `0` leaked packets with `pktmon`.
 
-# Windows AI Proxy & VPN Egress Isolation Kit (`Variant B` · v2.5.2)
+# Windows AI Proxy & VPN Egress Isolation Kit (`Variant B` · v2.5.3)
 
 <p align="center">
   <a href="README.md">🇺🇸 English</a> &nbsp;|&nbsp;
@@ -12,7 +12,7 @@
   <img src="https://img.shields.io/badge/Platform-Windows%2010%20%2F%2011-0078D6?style=flat-square&logo=windows" alt="Windows 10/11" />
   <img src="https://img.shields.io/badge/PowerShell-5.1%2B-5391FE?style=flat-square&logo=powershell" alt="PowerShell 5.1+" />
   <img src="https://img.shields.io/badge/Tunnel-AmneziaWG%20%7C%20WireGuard-88171A?style=flat-square" alt="AmneziaWG and WireGuard" />
-  <img src="https://img.shields.io/badge/Release-v2.5.2-2EA043?style=flat-square" alt="Release v2.5.2" />
+  <img src="https://img.shields.io/badge/Release-v2.5.3-2EA043?style=flat-square" alt="Release v2.5.3" />
   <img src="https://img.shields.io/badge/License-MIT-blue?style=flat-square" alt="MIT License" />
 </p>
 
@@ -20,9 +20,9 @@
 
 ---
 
-## Что нового в `v2.5.1` / `v2.5.2` (mutex в `firewall-policy`, fail-loud read-back CIDR, туннельная проверка гигиены и синхронизация доков)
+## Что нового в `v2.5.1`–`v2.5.3` (mutex в `firewall-policy`, fail-loud read-back в формате масок, туннельная проверка и синхронизация доков)
 1. **Закрыта гонка WFP без mutex (`Global\VPNGuardLock`):** действия `LockTunnel`, `LockAWG`, `AllowBackupPIA` и `Remove` в `firewall-policy.ps1` теперь берут `Enter-GuardMutex`, исключая наложение `VPN-Guard-MSIX-Rebuild` (`PT0S` + `Queue`) со сторожем `vpn-watchdog.ps1` и кнопками `vpn-toggle.ps1`.
-2. **Fail-loud `Anthropic-CIDR` с проверкой read-back в формате масок Windows (`v2.5.2`):** `Invoke-ApplyAnthropicCidrBlock` явно задаёт `-InterfaceAlias Any` при создании, перепроверяет результат через `Test-AnthropicCidrLockedToIp` (учитывая возвращаемый Windows формат `IP/255.255.x.0` через `Convert-V4CidrToMaskForm`), а `vpn-toggle.ps1` и `firewall-policy.ps1` больше не маскируют сбой CIDR под «успех».
+2. **Fail-loud `Anthropic-CIDR` и `cidr`-режим с проверкой масок Windows (`v2.5.2`–`v2.5.3`):** `Invoke-ApplyAnthropicCidrBlock` явно задаёт `-InterfaceAlias Any` при создании, строго сверяет `InterfaceAlias=Any` и формат масок `IP/255.255.x.0` через `Convert-V4CidrToMaskForm` и в `Test-AnthropicCidrLockedToIp`, и в per-exe `Test-AiBlockLockedToIp`/`Invoke-ApplyAiBlock`; `vpn-watchdog.ps1` канонизирует пути при проверке новых бинарей Claude (без лишних пересборок на junction).
 3. **Усилена гигиена `apply-os-hygiene.ps1`:** `-CleanWinInetProxyOverride` включён в `-All` (`-ChromeAppLocale` остаётся явным opt-in под вашу страну выхода); проверка связности после снятия `ms_tcpip6` привязана к IP туннеля (`--interface`), чтобы физический Wi-Fi не маскировал зависший туннель; `Test-ChromeAccountValuesLang` обходит все профили пользователей (работает и под `SYSTEM`) через `.NET JavaScriptSerializer` + балансный парсер; добавлена защита `PSNativeCommandUseErrorActionPreference` для PowerShell 7.
 4. **Покрытие `cowork-svc.exe` и диагностика `Resolve-CanonicalFilePath`:** `cowork-svc.exe` добавлен в `$names` и в сканирование `Claude-Data`/Roaming/share (`VPNGuard-Common.ps1` и `vpn-watchdog.ps1`), а ошибки канонизации пути теперь пишутся в лог вместо тихого `catch`.
 
@@ -73,7 +73,7 @@ flowchart TD
 
 ### Сравнение подходов
 
-| Критерий | Глобальный `DefaultOutboundAction = Block` | **Этот комплект (`Variant B` v2.5.1)** | Роутер OpenWrt / GL.iNet перед ПК |
+| Критерий | Глобальный `DefaultOutboundAction = Block` | **Этот комплект (`Variant B` v2.5.3)** | Роутер OpenWrt / GL.iNet перед ПК |
 |---|---|---|---|
 | **При падении VPN / после сна S0** | Часто ломает DNS, NLA и Wi-Fi намертво | ИИ и Chrome заперты (`0` пакетов), Edge и Wi-Fi живы | Останавливает весь LAN, ПК цел |
 | **Защита от IPv6** | Часто ломает `::1` или забывает префиксы | 7 префиксов IPv6 на каждый exe + снятие `ms_tcpip6` с физ. NIC (`::1` жив!) | Закрыто на границе LAN |

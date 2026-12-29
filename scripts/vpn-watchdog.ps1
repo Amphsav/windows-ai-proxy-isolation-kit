@@ -151,7 +151,15 @@ function Invoke-WatchdogBody {
                     $needRelock = $false
                     foreach ($cx in $claudeExes) {
                         $k = $cx.Trim().ToLowerInvariant()
-                        if ((-not $covMap.ContainsKey($k)) -or ($covMap[$k] -ne 3)) {
+                        $covered = ($covMap.ContainsKey($k) -and ($covMap[$k] -eq 3))
+                        if (-not $covered) {
+                            $canon = Resolve-CanonicalFilePath $cx
+                            if (-not [string]::IsNullOrWhiteSpace($canon)) {
+                                $ck = $canon.Trim().ToLowerInvariant()
+                                $covered = ($covMap.ContainsKey($ck) -and ($covMap[$ck] -eq 3))
+                            }
+                        }
+                        if (-not $covered) {
                             $needRelock = $true
                             break
                         }

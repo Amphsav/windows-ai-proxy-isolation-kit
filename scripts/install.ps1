@@ -1,4 +1,4 @@
-# VPN-Guard v2.5.1 Turnkey Installer (Variant B - Non-Bricking App-Scoped Kill Switch)
+# VPN-Guard v2.5.3 Turnkey Installer (Variant B - Non-Bricking App-Scoped Kill Switch)
 # Takes ANY WireGuard or AmneziaWG .conf file and safely configures:
 #   0. Windows System Restore Point + pre-install snapshot + Desktop EMERGENCY RESTORE INTERNET shortcut
 #   1. Admin-protected C:\ProgramData\VPN-Guard\ with locked .conf ACL (SYSTEM + Administrators only)
